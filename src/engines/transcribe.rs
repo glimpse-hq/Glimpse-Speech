@@ -16,7 +16,7 @@ use transcribe_cpp::{
     Backend, DeviceType, Error, ExtSlot, Model, ModelOptions, OwnedStream,
     ParakeetBufferedStreamOptions, ParakeetRunOptions, ParakeetStreamOptions, Qwen3AsrRunOptions,
     RunExtension, RunOptions, Session, SessionOptions, StreamExtension, StreamOptions,
-    TimestampKind, Transcript, WhisperRunOptions,
+    TimestampKind, Transcript, TranscriptStyle, WhisperRunOptions,
 };
 
 use crate::{
@@ -37,8 +37,9 @@ pub struct TranscribeModelParams {
 #[derive(Debug, Clone, Default)]
 pub struct TranscribeInferenceParams {
     pub language: Option<String>,
-    /// Vocabulary hints for Qwen3-ASR and Whisper, boosted phrases for Parakeet
-    /// and Nemotron. Other families ignore these entries.
+    /// Vocabulary hints for Qwen3-ASR and Whisper, boosted phrases for
+    /// Parakeet, Nemotron and Cohere Transcribe 2. Other families ignore these
+    /// entries.
     pub dictionary: Vec<String>,
     /// Whisper decoder prompt, placed before the dictionary hints.
     pub prompt: Option<String>,
@@ -55,6 +56,8 @@ enum Family {
     Other,
     /// Parakeet-family transducer that accepts phrase boosting.
     Parakeet,
+    /// Cohere Transcribe 2: boosts `RunOptions::vocabulary`, clean transcripts.
+    Cohere,
     Qwen3Asr,
     Whisper {
         words: bool,
@@ -351,6 +354,7 @@ impl TranscriptionEngine for TranscribeEngine {
                 Family::Parakeet
             }
             "qwen3_asr" => Family::Qwen3Asr,
+            "cohere_v2" => Family::Cohere,
             "whisper" => {
                 let capabilities = model.capabilities().map_err(transcribe_error)?;
                 Family::Whisper {
@@ -363,7 +367,7 @@ impl TranscriptionEngine for TranscribeEngine {
             }
             _ => Family::Other,
         };
-        self.languages = if arch == "parakeet" {
+        self.languages = if arch == "parakeet" || arch == "cohere_v2" {
             model.capabilities().map_err(transcribe_error)?.languages
         } else {
             Vec::new()
@@ -471,7 +475,7 @@ impl TranscriptionEngine for TranscribeEngine {
                 parakeet_boost(&params.dictionary),
                 auto_timestamps(wants_timestamps),
             ),
-            Family::Other => (None, auto_timestamps(wants_timestamps)),
+            Family::Cohere | Family::Other => (None, auto_timestamps(wants_timestamps)),
         };
         let mut options = RunOptions {
             family,
@@ -484,6 +488,10 @@ impl TranscriptionEngine for TranscribeEngine {
             },
             ..Default::default()
         };
+        if let Family::Cohere = self.family {
+            options.vocabulary = boost_phrases(&params.dictionary);
+            options.transcript_style = TranscriptStyle::Clean;
+        }
         let batch = self.batches_chunks;
         let boundary = self.boundary;
         let cancelled = || {
@@ -768,13 +776,18 @@ fn auto_timestamps(wanted: bool) -> TimestampKind {
     }
 }
 
-// No extension for an empty dictionary, so the decode stays unboosted.
-fn parakeet_boost(dictionary: &[String]) -> Option<RunExtension> {
+fn boost_phrases(dictionary: &[String]) -> Vec<String> {
     // Past the entry cap, the newest entries are boosted.
     let newest_first: Vec<String> = dictionary.iter().rev().cloned().collect();
-    let mut boost_phrases = sanitize_dictionary_entries(&newest_first);
+    let mut phrases = sanitize_dictionary_entries(&newest_first);
     // A NUL cannot cross the C API; drop such an entry rather than fail the run.
-    boost_phrases.retain(|phrase| !phrase.contains('\0'));
+    phrases.retain(|phrase| !phrase.contains('\0'));
+    phrases
+}
+
+// No extension for an empty dictionary, so the decode stays unboosted.
+fn parakeet_boost(dictionary: &[String]) -> Option<RunExtension> {
+    let boost_phrases = boost_phrases(dictionary);
     (!boost_phrases.is_empty()).then_some(RunExtension::Parakeet(ParakeetRunOptions {
         boost_phrases,
         boost_score: None,
