@@ -2097,7 +2097,7 @@ dependencies = [
 [[package]]
 name = "transcribe-cpp"
 version = "0.4.2"
-source = "git+https://github.com/glimpse-hq/transcribe.cpp.git?rev=4b1b3a4c1f96c597612e2e7568916604bb5ddfa7#4b1b3a4c1f96c597612e2e7568916604bb5ddfa7"
+source = "git+https://github.com/glimpse-hq/transcribe.cpp.git?rev=6f600695fb1c6c9cdd3ed2852d08658983fe6adb#6f600695fb1c6c9cdd3ed2852d08658983fe6adb"
 dependencies = [
  "log",
  "thiserror",
@@ -2107,7 +2107,7 @@ dependencies = [
 [[package]]
 name = "transcribe-cpp-sys"
 version = "0.4.2"
-source = "git+https://github.com/glimpse-hq/transcribe.cpp.git?rev=4b1b3a4c1f96c597612e2e7568916604bb5ddfa7#4b1b3a4c1f96c597612e2e7568916604bb5ddfa7"
+source = "git+https://github.com/glimpse-hq/transcribe.cpp.git?rev=6f600695fb1c6c9cdd3ed2852d08658983fe6adb#6f600695fb1c6c9cdd3ed2852d08658983fe6adb"
 dependencies = [
  "cmake",
  "serde_json",
