@@ -1,6 +1,6 @@
 [package]
 name = "glimpse-speech"
-version = "3.1.0"
+version = "3.2.0"
 edition = "2024"
 resolver = "3"
 rust-version = "1.100"
