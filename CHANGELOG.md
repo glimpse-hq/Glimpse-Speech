@@ -4,11 +4,11 @@
 
 ### Added
 
-- Cohere Transcribe 2 models (`cohere_v2`) run through the transcribe.cpp engine, in 14 languages, with clean transcripts (fillers and false starts removed) and word timestamps. The dictionary boosts its terms while decoding, and the language hint is passed when the model supports it, auto otherwise.
+- Cohere Transcribe 2 models (`cohere_v2`) run through the transcribe.cpp engine, in 14 languages, with clean transcripts (fillers and false starts removed) and word timestamps. The dictionary boosts its terms while decoding, and a word spelled close to a dictionary term is swapped for it when the model scores the swap higher. The language hint is passed when the model supports it, auto otherwise.
 
 ### Changed
 
-- transcribe.cpp is pinned to 4b1b3a4c (glimpse-hq main), which adds Cohere Transcribe 2 with its Core ML encoder and updates ggml to 1.2.0.
+- transcribe.cpp is pinned to 6f600695 (glimpse-hq main), which adds Cohere Transcribe 2 with its Core ML encoder and dictionary respelling, and updates ggml to 1.2.0.
 - Dependencies are updated to their latest compatible versions.
 
 ## 3.1.0
