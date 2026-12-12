@@ -740,13 +740,19 @@ fn cache_aware_nemotron(variant: &str) -> bool {
 
 fn streams_on_cpu(resolved: &ResolvedModel) -> bool {
     let variant = resolved.variant.as_deref().unwrap_or_default();
+    if !cache_aware_nemotron(variant) {
+        return false;
+    }
     #[cfg(transcribe_engine)]
-    let gpu = transcribe_cpp::backend_available(transcribe_cpp::Backend::Vulkan)
-        || (transcribe_cpp::backend_available(transcribe_cpp::Backend::Metal)
-            && !variant.starts_with("nemotron-35-"));
+    {
+        transcribe_cpp::backend_available(transcribe_cpp::Backend::Vulkan)
+            || (!variant.starts_with("nemotron-35-")
+                && transcribe_cpp::backend_available(transcribe_cpp::Backend::Metal))
+    }
     #[cfg(not(transcribe_engine))]
-    let gpu = false;
-    gpu && cache_aware_nemotron(variant)
+    {
+        false
+    }
 }
 
 #[cfg_attr(not(transcribe_engine), allow(unused_variables))]
