@@ -477,11 +477,13 @@ impl TranscriptionEngine for TranscribeEngine {
             ),
             Family::Cohere | Family::Other => (None, auto_timestamps(wants_timestamps)),
         };
+        // A shorter clip cannot contain a gap large enough to trigger recovery.
+        let check_drops = self.checks_dropped_speech && samples.len() >= DROPPED_SPEECH;
         let mut options = RunOptions {
             family,
             language: run_language,
             // The dropped-speech check needs words; Parakeet times come with its tokens.
-            timestamps: if self.checks_dropped_speech {
+            timestamps: if check_drops {
                 TimestampKind::Auto
             } else {
                 timestamps
@@ -503,8 +505,7 @@ impl TranscriptionEngine for TranscribeEngine {
         let skips_silence = matches!(self.family, Family::Whisper { .. });
         let (chunks, speech) = std::thread::scope(|scope| {
             // Silero runs while the model decodes.
-            let vad = self
-                .checks_dropped_speech
+            let vad = check_drops
                 .then(|| {
                     std::thread::Builder::new()
                         .spawn_scoped(scope, || speech_ranges(&samples, &cancelled))
@@ -649,11 +650,22 @@ fn speech_ranges(samples: &[f32], stop: &dyn Fn() -> bool) -> Option<Vec<Range<u
 // speech has no word.
 fn dropped_speech(words: &[TranscriptionSegment], speech: &[Range<usize>]) -> Vec<usize> {
     let sample = |seconds: f32| (seconds * SAMPLE_RATE as f32) as usize;
+    let ordered = words.is_sorted_by(|a, b| a.start <= b.start);
+    let mut remaining = words;
     let mut holes = Vec::new();
     for range in speech {
         let mut covered = range.start;
-        for word in words {
+        while remaining
+            .first()
+            .is_some_and(|word| sample(word.end) <= range.start)
+        {
+            remaining = &remaining[1..];
+        }
+        for word in remaining {
             let (start, end) = (sample(word.start), sample(word.end));
+            if ordered && start >= range.end {
+                break;
+            }
             if end <= range.start || start >= range.end {
                 continue;
             }
@@ -947,8 +959,7 @@ fn run_chunks(
 }
 
 fn is_silent(window: &[f32]) -> bool {
-    crate::vad::analyze_16k(window.to_vec())
-        .is_some_and(|speech| speech.percentage() < MIN_WINDOW_SPEECH_PERCENT)
+    crate::vad::below_speech_threshold(window.to_vec(), MIN_WINDOW_SPEECH_PERCENT).unwrap_or(false)
 }
 
 fn decode_chunks(
@@ -1113,6 +1124,13 @@ mod tests {
         );
         assert_eq!(result.words.unwrap().len(), 2);
         assert_eq!(result.language.as_deref(), Some("en"));
+    }
+
+    #[test]
+    fn dropped_speech_checks_past_a_future_word_when_timestamps_are_unsorted() {
+        let speech = [0..seconds(5.0), seconds(8.0)..seconds(11.0)];
+        let words = [span(8.0, 11.0, "later"), span(2.0, 5.0, "earlier")];
+        assert_eq!(dropped_speech(&words, &speech), vec![0]);
     }
 
     #[test]
