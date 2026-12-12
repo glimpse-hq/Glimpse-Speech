@@ -1,6 +1,6 @@
 [package]
 name = "glimpse-speech"
-version = "3.2.0"
+version = "3.2.1"
 edition = "2024"
 resolver = "3"
 rust-version = "1.100"
@@ -56,16 +56,16 @@ tower = { version = "0.5", features = ["util"] }
 libc = "0.2"
 
 [target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
-transcribe-cpp = { git = "https://github.com/glimpse-hq/transcribe.cpp.git", rev = "6f600695fb1c6c9cdd3ed2852d08658983fe6adb", default-features = false, features = ["metal", "coreml"], optional = true }
+transcribe-cpp = { git = "https://github.com/glimpse-hq/transcribe.cpp.git", rev = "9a93ccdf82f7a38dc3444b06a31b59ce4046e5eb", default-features = false, features = ["metal", "coreml"], optional = true }
 
 [target.'cfg(all(target_os = "macos", target_arch = "x86_64"))'.dependencies]
-transcribe-cpp = { git = "https://github.com/glimpse-hq/transcribe.cpp.git", rev = "6f600695fb1c6c9cdd3ed2852d08658983fe6adb", default-features = false, features = ["metal"], optional = true }
+transcribe-cpp = { git = "https://github.com/glimpse-hq/transcribe.cpp.git", rev = "9a93ccdf82f7a38dc3444b06a31b59ce4046e5eb", default-features = false, features = ["metal"], optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-transcribe-cpp = { git = "https://github.com/glimpse-hq/transcribe.cpp.git", rev = "6f600695fb1c6c9cdd3ed2852d08658983fe6adb", default-features = false, features = ["vulkan"], optional = true }
+transcribe-cpp = { git = "https://github.com/glimpse-hq/transcribe.cpp.git", rev = "9a93ccdf82f7a38dc3444b06a31b59ce4046e5eb", default-features = false, features = ["vulkan"], optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-transcribe-cpp = { git = "https://github.com/glimpse-hq/transcribe.cpp.git", rev = "6f600695fb1c6c9cdd3ed2852d08658983fe6adb", default-features = false, features = ["vulkan"], optional = true }
+transcribe-cpp = { git = "https://github.com/glimpse-hq/transcribe.cpp.git", rev = "9a93ccdf82f7a38dc3444b06a31b59ce4046e5eb", default-features = false, features = ["vulkan"], optional = true }
 
 [[example]]
 name = "apple_speech"

@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.2.1
+
+### Changed
+
+- Faster audio resampling, voice detection and missing speech checks for Parakeet.
+- Updated transcribe.cpp to 9a93ccdf for faster audio processing and faster Cohere Transcribe 2 decoding with dictionary terms on Windows.
+
 ## 3.2.0
 
 ### Added
