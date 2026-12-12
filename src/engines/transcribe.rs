@@ -1127,6 +1127,13 @@ mod tests {
     }
 
     #[test]
+    fn dropped_speech_checks_past_a_future_word_when_timestamps_are_unsorted() {
+        let speech = [0..seconds(5.0), seconds(8.0)..seconds(11.0)];
+        let words = [span(8.0, 11.0, "later"), span(2.0, 5.0, "earlier")];
+        assert_eq!(dropped_speech(&words, &speech), vec![0]);
+    }
+
+    #[test]
     fn dropped_speech_finds_long_stretches_without_words() {
         let speech = [0..seconds(5.0), seconds(8.0)..seconds(12.0)];
         let words = [
