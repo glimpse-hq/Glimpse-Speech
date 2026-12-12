@@ -27,7 +27,7 @@ Parakeet and Nemotron boost dictionary words during decoding.
 
 ```toml
 [dependencies]
-glimpse-speech = { git = "https://github.com/glimpse-hq/Glimpse-Speech.git", tag = "2.0.6", features = ["transcribe"] }
+glimpse-speech = { git = "https://github.com/glimpse-hq/Glimpse-Speech.git", tag = "3.2.1", features = ["transcribe"] }
 ```
 
 The transcribe.cpp dependency is pinned to an exact Git revision, including its
