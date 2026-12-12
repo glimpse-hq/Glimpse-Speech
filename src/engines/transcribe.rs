@@ -477,11 +477,13 @@ impl TranscriptionEngine for TranscribeEngine {
             ),
             Family::Cohere | Family::Other => (None, auto_timestamps(wants_timestamps)),
         };
+        // A shorter clip cannot contain a gap large enough to trigger recovery.
+        let check_drops = self.checks_dropped_speech && samples.len() >= DROPPED_SPEECH;
         let mut options = RunOptions {
             family,
             language: run_language,
             // The dropped-speech check needs words; Parakeet times come with its tokens.
-            timestamps: if self.checks_dropped_speech {
+            timestamps: if check_drops {
                 TimestampKind::Auto
             } else {
                 timestamps
@@ -503,8 +505,7 @@ impl TranscriptionEngine for TranscribeEngine {
         let skips_silence = matches!(self.family, Family::Whisper { .. });
         let (chunks, speech) = std::thread::scope(|scope| {
             // Silero runs while the model decodes.
-            let vad = self
-                .checks_dropped_speech
+            let vad = check_drops
                 .then(|| {
                     std::thread::Builder::new()
                         .spawn_scoped(scope, || speech_ranges(&samples, &cancelled))
@@ -958,8 +959,7 @@ fn run_chunks(
 }
 
 fn is_silent(window: &[f32]) -> bool {
-    crate::vad::analyze_16k(window.to_vec())
-        .is_some_and(|speech| speech.percentage() < MIN_WINDOW_SPEECH_PERCENT)
+    crate::vad::below_speech_threshold(window.to_vec(), MIN_WINDOW_SPEECH_PERCENT).unwrap_or(false)
 }
 
 fn decode_chunks(

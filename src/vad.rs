@@ -185,16 +185,25 @@ impl Silero {
     // A trailing partial frame is dropped. `stop` is checked between blocks;
     // once it returns true the probabilities end there.
     fn frame_probs(&self, samples: &[f32], stop: &dyn Fn() -> bool) -> Vec<f32> {
+        let mut probs = Vec::with_capacity(samples.len() / WINDOW);
+        self.scan(samples, stop, |p| {
+            probs.push(p);
+            false
+        });
+        probs
+    }
+
+    fn scan(&self, samples: &[f32], stop: &dyn Fn() -> bool, mut done: impl FnMut(f32) -> bool) {
         let frames = samples.len() / WINDOW;
         if frames == 0 {
-            return Vec::new();
+            return;
         }
         let cores = std::thread::available_parallelism()
             .map_or(1, |n| n.get())
             .min(MAX_THREADS);
         let mut inputs = vec![0.0f32; frames.min(BLOCK_FRAMES) * 4 * HIDDEN];
         let (mut h, mut c) = ([0.0f32; HIDDEN], [0.0f32; HIDDEN]);
-        let mut probs = Vec::with_capacity(frames);
+        let silence = OnceLock::new();
         for block in (0..frames).step_by(BLOCK_FRAMES) {
             if stop() {
                 break;
@@ -214,7 +223,16 @@ impl Silero {
                         }
                         x[CONTEXT..CONTEXT + WINDOW]
                             .copy_from_slice(&samples[start..start + WINDOW]);
-                        self.input_gates(&mut x, &mut a, &mut b, gates);
+                        if x[..CONTEXT + WINDOW].iter().all(|&v| v == 0.0) {
+                            let cached = silence.get_or_init(|| {
+                                let mut zeros = [0.0; 4 * HIDDEN];
+                                self.input_gates(&mut x, &mut a, &mut b, &mut zeros);
+                                zeros
+                            });
+                            gates.copy_from_slice(cached);
+                        } else {
+                            self.input_gates(&mut x, &mut a, &mut b, gates);
+                        }
                     }
                 };
                 let mut chunks = inputs.chunks_mut(per_thread * 4 * HIDDEN).enumerate();
@@ -224,13 +242,12 @@ impl Silero {
                 }
                 encode(0, first);
             });
-            probs.extend(
-                inputs
-                    .chunks_exact(4 * HIDDEN)
-                    .map(|gates| self.recur(&mut h, &mut c, gates)),
-            );
+            for gates in inputs.chunks_exact(4 * HIDDEN) {
+                if done(self.recur(&mut h, &mut c, gates)) {
+                    return;
+                }
+            }
         }
-        probs
     }
 
     fn step(&self, state: &mut State, chunk: &[f32]) -> f32 {
@@ -514,6 +531,24 @@ fn even_out(audio: &mut [f32]) {
             *sample = (*sample * gain).clamp(-1.0, 1.0);
         }
     }
+}
+
+#[cfg(transcribe_engine)]
+pub(crate) fn below_speech_threshold(mut audio: Vec<f32>, threshold: f32) -> Option<bool> {
+    let vad = VAD.get_or_init(Silero::load).as_ref()?;
+    even_out(&mut audio);
+    let frames = audio.len() / WINDOW;
+    let mut speech = 0;
+    let mut share = 0.0;
+    // The denominator includes unprocessed frames, so this share can only increase.
+    vad.scan(&audio, &|| false, |p| {
+        if p >= SPEECH_THRESHOLD {
+            speech += 1;
+            share = speech as f32 * 100.0 / frames as f32;
+        }
+        share >= threshold
+    });
+    Some(share < threshold)
 }
 
 impl Speech {
