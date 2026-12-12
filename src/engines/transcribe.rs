@@ -649,11 +649,22 @@ fn speech_ranges(samples: &[f32], stop: &dyn Fn() -> bool) -> Option<Vec<Range<u
 // speech has no word.
 fn dropped_speech(words: &[TranscriptionSegment], speech: &[Range<usize>]) -> Vec<usize> {
     let sample = |seconds: f32| (seconds * SAMPLE_RATE as f32) as usize;
+    let ordered = words.is_sorted_by(|a, b| a.start <= b.start);
+    let mut remaining = words;
     let mut holes = Vec::new();
     for range in speech {
         let mut covered = range.start;
-        for word in words {
+        while remaining
+            .first()
+            .is_some_and(|word| sample(word.end) <= range.start)
+        {
+            remaining = &remaining[1..];
+        }
+        for word in remaining {
             let (start, end) = (sample(word.start), sample(word.end));
+            if ordered && start >= range.end {
+                break;
+            }
             if end <= range.start || start >= range.end {
                 continue;
             }
