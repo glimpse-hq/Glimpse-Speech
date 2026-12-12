@@ -48,23 +48,27 @@ impl Conv {
     }
 
     fn run(&self, input: &[f32], output: &mut Vec<f32>) {
-        let steps = input.len() / self.inputs;
+        match self.inputs {
+            BINS => self.run_width::<BINS>(input, output),
+            128 => self.run_width::<128>(input, output),
+            64 => self.run_width::<64>(input, output),
+            _ => unreachable!(),
+        }
+    }
+
+    fn run_width<const N: usize>(&self, input: &[f32], output: &mut Vec<f32>) {
+        let steps = input.len() / N;
         output.clear();
         for step in 0..(steps - 1) / self.stride + 1 {
+            let center = step * self.stride;
+            let first = usize::from(center == 0);
+            let end = (steps - center + 1).min(3);
             for (o, bias) in self.bias.iter().enumerate() {
                 let mut acc = *bias;
-                for k in 0..3 {
-                    let Some(t) = (step * self.stride + k).checked_sub(1) else {
-                        continue;
-                    };
-                    if t >= steps {
-                        continue;
-                    }
-                    let row = (o * 3 + k) * self.inputs;
-                    acc += dot(
-                        &self.weight[row..row + self.inputs],
-                        &input[t * self.inputs..(t + 1) * self.inputs],
-                    );
+                for k in first..end {
+                    let t = center + k - 1;
+                    let row = (o * 3 + k) * N;
+                    acc += dot(&self.weight[row..row + N], &input[t * N..(t + 1) * N]);
                 }
                 output.push(acc.max(0.0));
             }
@@ -200,21 +204,25 @@ impl Silero {
             let threads = cores.min(count.div_ceil(MIN_FRAMES_PER_THREAD));
             let per_thread = count.div_ceil(threads);
             std::thread::scope(|scope| {
-                for (t, out) in inputs.chunks_mut(per_thread * 4 * HIDDEN).enumerate() {
-                    scope.spawn(move || {
-                        let mut x = [0.0f32; CONTEXT + WINDOW + CONTEXT];
-                        let (mut a, mut b) = (Vec::new(), Vec::new());
-                        for (k, gates) in out.chunks_exact_mut(4 * HIDDEN).enumerate() {
-                            let start = (block + t * per_thread + k) * WINDOW;
-                            if start >= CONTEXT {
-                                x[..CONTEXT].copy_from_slice(&samples[start - CONTEXT..start]);
-                            }
-                            x[CONTEXT..CONTEXT + WINDOW]
-                                .copy_from_slice(&samples[start..start + WINDOW]);
-                            self.input_gates(&mut x, &mut a, &mut b, gates);
+                let encode = |t: usize, out: &mut [f32]| {
+                    let mut x = [0.0f32; CONTEXT + WINDOW + CONTEXT];
+                    let (mut a, mut b) = (Vec::new(), Vec::new());
+                    for (k, gates) in out.chunks_exact_mut(4 * HIDDEN).enumerate() {
+                        let start = (block + t * per_thread + k) * WINDOW;
+                        if start >= CONTEXT {
+                            x[..CONTEXT].copy_from_slice(&samples[start - CONTEXT..start]);
                         }
-                    });
+                        x[CONTEXT..CONTEXT + WINDOW]
+                            .copy_from_slice(&samples[start..start + WINDOW]);
+                        self.input_gates(&mut x, &mut a, &mut b, gates);
+                    }
+                };
+                let mut chunks = inputs.chunks_mut(per_thread * 4 * HIDDEN).enumerate();
+                let (_, first) = chunks.next().unwrap();
+                for (t, out) in chunks {
+                    scope.spawn(move || encode(t, out));
                 }
+                encode(0, first);
             });
             probs.extend(
                 inputs
@@ -257,7 +265,7 @@ impl Silero {
         }
         for (r, gate) in gates.iter_mut().enumerate() {
             let row = r * HIDDEN..(r + 1) * HIDDEN;
-            *gate = self.b_ih[r] + self.b_hh[r] + dot(&self.w_ih[row], a);
+            *gate = self.b_ih[r] + self.b_hh[r] + dot(&self.w_ih[row], &a[..HIDDEN]);
         }
     }
 
@@ -308,6 +316,7 @@ fn sigmoid(x: f32) -> f32 {
 }
 
 // Eight independent accumulators so the compiler vectorizes the loop.
+#[inline(always)]
 fn dot(a: &[f32], b: &[f32]) -> f32 {
     let mut acc = [0.0f32; 8];
     let (lanes_a, lanes_b) = (a.chunks_exact(8), b.chunks_exact(8));
