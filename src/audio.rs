@@ -228,9 +228,30 @@ fn resample(samples: Vec<f32>, from_rate: u32, to_rate: u32) -> Vec<f32> {
     let step = f64::from(from_rate) / f64::from(to_rate);
     let target_len = (samples.len() as f64 / step).ceil().max(1.0) as usize;
     if from_rate > to_rate {
-        let filter = PolyphaseFilter::new(f64::from(to_rate) / f64::from(from_rate));
+        static FILTER_44100_TO_16000: std::sync::OnceLock<PolyphaseFilter> =
+            std::sync::OnceLock::new();
+        let ratio = f64::from(to_rate) / f64::from(from_rate);
+        if from_rate.is_multiple_of(to_rate) {
+            // Every output lands on an input sample, so only phase zero is used.
+            let filter = PolyphaseFilter::new(ratio, 1);
+            return (0..samples.len())
+                .step_by((from_rate / to_rate) as usize)
+                .map(|base| filter.sample(&samples, base, 0))
+                .collect();
+        }
+        let build = || PolyphaseFilter::new(ratio, PolyphaseFilter::PHASES);
+        let filter = if (from_rate, to_rate) == (44_100, 16_000) {
+            FILTER_44100_TO_16000.get_or_init(build)
+        } else {
+            &build()
+        };
         return (0..target_len)
-            .map(|idx| filter.sample(&samples, idx as f64 * step))
+            .map(|idx| {
+                let position = idx as f64 * step;
+                let base = position as usize;
+                let phase = ((position - base as f64) * PolyphaseFilter::PHASES as f64) as usize;
+                filter.sample(&samples, base, phase.min(PolyphaseFilter::PHASES - 1))
+            })
             .collect();
     }
 
@@ -260,13 +281,13 @@ impl PolyphaseFilter {
     const ROLLOFF: f64 = 0.9;
     const MAX_HALF_WIDTH: usize = 320;
 
-    fn new(bandwidth: f64) -> Self {
+    fn new(bandwidth: f64, phase_count: usize) -> Self {
         let cutoff = bandwidth * Self::ROLLOFF;
         let half = ((Self::ZERO_CROSSINGS / cutoff).ceil() as usize).min(Self::MAX_HALF_WIDTH);
         let width = (2 * half + 1).next_multiple_of(8);
-        let mut phases = vec![0.0f32; Self::PHASES * width];
+        let mut phases = vec![0.0f32; phase_count * width];
         for (phase, row) in phases.chunks_exact_mut(width).enumerate() {
-            let frac = phase as f64 / Self::PHASES as f64;
+            let frac = phase as f64 / phase_count as f64;
             let taps: Vec<f64> = (0..=2 * half)
                 .map(|k| {
                     let x = k as f64 - half as f64 - frac;
@@ -292,10 +313,7 @@ impl PolyphaseFilter {
         }
     }
 
-    fn sample(&self, samples: &[f32], position: f64) -> f32 {
-        let base = position as usize;
-        let phase =
-            (((position - base as f64) * Self::PHASES as f64) as usize).min(Self::PHASES - 1);
+    fn sample(&self, samples: &[f32], base: usize, phase: usize) -> f32 {
         let taps = &self.phases[phase * self.width..(phase + 1) * self.width];
         if base >= self.half && base - self.half + self.width <= samples.len() {
             return dot(
