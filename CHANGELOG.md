@@ -5,7 +5,8 @@
 ### Changed
 
 - Faster audio resampling, voice detection and missing speech checks for Parakeet.
-- Updated transcribe.cpp to 9a93ccdf for faster audio processing and faster Cohere Transcribe 2 decoding with dictionary terms on Windows.
+- Updated transcribe.cpp to 0d9d4f40 for faster audio processing and faster Cohere Transcribe 2 decoding with dictionary terms on Windows.
+- Reduced Parakeet startup time on Apple silicon by deferring optional Core ML functions and skipping unnecessary GPU checks.
 
 ## 3.2.0
 
