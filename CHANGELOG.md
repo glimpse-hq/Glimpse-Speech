@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Voice detection uses about half the CPU time.
+- Faster WAV decoding, and faster stereo downmixing for every format.
+- Less work before each transcription starts: the model is looked up once, without measuring its files.
+
+### Removed
+
+- Unused API: `SpeechService::model_status`, `SpeechService::streaming_get_transcript`, `SharedSpeechService`, `ModelInstallManager::with_client`, `RemoteUpstream::new`, `engines::apple::locale_status`, `audio::read_wav_samples`, and `transcribe_file` and `unload_model` on `TranscriptionEngine`. Use `audio::read_audio_samples` with `transcribe_samples` to transcribe a file with an engine directly.
+- The `all` feature, an alias for `whisper`.
+
 ## 3.2.1
 
 ### Changed

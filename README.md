@@ -21,7 +21,6 @@ Parakeet and Nemotron boost dictionary words during decoding.
 | `remote` | Proxying to a remote OpenAI-compatible endpoint, with local fallback |
 | `cli` | The `glimpse-speech` binary (implies `api`) |
 | `apple-speech` | `engines::apple`, the macOS 26 SpeechAnalyzer engine (Apple Silicon) |
-| `all` | Compatibility alias for `transcribe` |
 
 ## Installation
 
@@ -174,12 +173,12 @@ println!("{}", transcription.text);
 ### Engines directly
 
 ```rust
-use glimpse_speech::{engines::transcribe::TranscribeEngine, TranscriptionEngine};
-use std::path::PathBuf;
+use glimpse_speech::{TranscriptionEngine, audio::read_audio_samples, engines::transcribe::TranscribeEngine};
+use std::path::Path;
 
 let mut engine = TranscribeEngine::new();
-engine.load_model(&PathBuf::from("models/ggml-large-v3-turbo-q8_0.bin"))?;
-let result = engine.transcribe_file(&PathBuf::from("audio.wav"), None)?;
+engine.load_model(Path::new("models/ggml-large-v3-turbo-q8_0.bin"))?;
+let result = engine.transcribe_samples(read_audio_samples(Path::new("audio.wav"))?, None)?;
 println!("{}", result.text);
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```

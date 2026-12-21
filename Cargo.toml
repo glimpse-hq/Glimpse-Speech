@@ -8,16 +8,14 @@ autoexamples = false
 description = "A transcription API powered by transcribe.cpp"
 license = "MIT"
 repository = "https://github.com/glimpse-hq/Glimpse-Speech"
-homepage = "https://github.com/glimpse-hq/Glimpse-Speech"
 documentation = "https://docs.rs/glimpse-speech"
 
 [features]
 default = []
 whisper = ["transcribe"]
 transcribe = ["dep:transcribe-cpp"]
-all = ["whisper", "transcribe"]
 api = ["dep:axum", "dep:tower-http"]
-remote = ["reqwest/multipart", "dep:flacenc", "dep:base64", "dep:httpdate"]
+remote = ["reqwest/multipart", "dep:flacenc", "dep:hound", "dep:base64", "dep:httpdate"]
 apple-speech = []
 cli = ["api", "dep:clap", "dep:directories"]
 
@@ -28,7 +26,7 @@ base64 = { version = "0.23", optional = true }
 clap = { version = "4.6", features = ["derive", "env"], optional = true }
 directories = { version = "6", optional = true }
 flacenc = { version = "0.5", default-features = false, features = ["par"], optional = true }
-hound = "3.5.1"
+hound = { version = "3.5.1", optional = true }
 httpdate = { version = "1", optional = true }
 reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "rustls"] }
 serde = { version = "1", features = ["derive"] }
@@ -48,6 +46,7 @@ codegen-units = 1
 strip = "symbols"
 
 [dev-dependencies]
+hound = "3.5.1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 http-body = "1"
 tower = { version = "0.5", features = ["util"] }

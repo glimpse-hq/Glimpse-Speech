@@ -16,7 +16,6 @@ fn main() {
     emit_cfg("transcribe_engine", transcribe);
     // `whisper` implies `transcribe`, so it needs no check of its own.
     emit_cfg("local_engines", apple_speech || transcribe);
-    emit_cfg("streaming_engines", apple_speech || transcribe);
 
     if apple_speech {
         println!("cargo::rustc-link-arg=-Wl,-rpath,/usr/lib/swift");

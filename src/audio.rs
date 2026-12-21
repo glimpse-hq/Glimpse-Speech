@@ -18,45 +18,9 @@ const PCM16_SCALE: f32 = 32_768.0;
 pub(crate) const MAX_SAMPLE_RATE: u32 = 384_000;
 const FFMPEG_FORMATS: &str = "mov,matroska,ogg,mp3,aac,flac,wav,w64,wv,ape,au,aiff,caf,asf,amr,ac3,eac3,dts,mpeg,mpegts,avi,flv";
 
-/// Requirements: 16 kHz, mono, PCM int16 WAV file.
-pub fn read_wav_samples(wav_path: &Path) -> Result<Vec<f32>, Box<dyn std::error::Error>> {
-    let mut reader = hound::WavReader::open(wav_path)?;
-    let spec = reader.spec();
-
-    if spec.channels != 1 {
-        return Err(format!("Expected 1 channel, found {}", spec.channels).into());
-    }
-    if spec.sample_rate != 16_000 {
-        return Err(format!(
-            "Expected 16000 Hz sample rate, found {} Hz",
-            spec.sample_rate
-        )
-        .into());
-    }
-    if spec.bits_per_sample != 16 {
-        return Err(format!(
-            "Expected 16 bits per sample, found {}",
-            spec.bits_per_sample
-        )
-        .into());
-    }
-    if spec.sample_format != hound::SampleFormat::Int {
-        return Err(format!("Expected Int sample format, found {:?}", spec.sample_format).into());
-    }
-
-    let mut samples = Vec::with_capacity(reader.len() as usize);
-    for sample in reader.samples::<i16>() {
-        samples.push(f32::from(sample?) / PCM16_SCALE);
-    }
-    Ok(samples)
-}
-
-/// WAV in-process with hound, other formats with Symphonia, and what Symphonia
-/// can't decode (such as Opus) with ffmpeg when it is installed.
+/// Decodes with Symphonia, and what it can't decode (such as Opus) with ffmpeg
+/// when it is installed.
 pub fn read_audio_samples(path: &Path) -> Result<Vec<f32>, Box<dyn std::error::Error>> {
-    if let Ok(samples) = read_wav(path) {
-        return Ok(samples);
-    }
     let decode_error = match decode(path) {
         Ok(samples) => return Ok(samples),
         Err(error) => error,
@@ -127,10 +91,12 @@ fn decode(path: &Path) -> Result<Vec<f32>, Box<dyn std::error::Error>> {
     let mut sample_rate = None;
     let mut mono = Vec::new();
     let mut interleaved = Vec::new();
+    let mut has_packets = false;
     while let Some(packet) = format.next_packet()? {
         if packet.track_id != track_id {
             continue;
         }
+        has_packets = true;
         let decoded = match decoder.decode(&packet) {
             Ok(decoded) => decoded,
             Err(SymphoniaError::DecodeError(_)) => continue,
@@ -143,7 +109,10 @@ fn decode(path: &Path) -> Result<Vec<f32>, Box<dyn std::error::Error>> {
         }
         let channels = decoded.spec().channels().count().max(1);
         decoded.copy_to_vec_interleaved(&mut interleaved);
-        mono.extend(downmix(std::mem::take(&mut interleaved), channels));
+        downmix(&interleaved, channels, &mut mono);
+    }
+    if !has_packets && format.format_info().short_name == "wave" {
+        return Ok(mono); // a recording of nothing
     }
     if mono.is_empty() {
         return Err("no audio decoded".into());
@@ -154,43 +123,17 @@ fn decode(path: &Path) -> Result<Vec<f32>, Box<dyn std::error::Error>> {
     Ok(resample(mono, sample_rate, 16_000))
 }
 
-fn read_wav(path: &Path) -> Result<Vec<f32>, Box<dyn std::error::Error>> {
-    let reader = hound::WavReader::open(path)?;
-    let spec = reader.spec();
-    if spec.channels == 0 {
-        return Err("WAV has no channels".into());
+// Appends the mean of each interleaved frame to `mono`.
+fn downmix(interleaved: &[f32], channels: usize, mono: &mut Vec<f32>) {
+    match channels {
+        1 => mono.extend_from_slice(interleaved),
+        2 => mono.extend(interleaved.as_chunks().0.iter().map(|[l, r]| (l + r) / 2.0)),
+        _ => mono.extend(
+            interleaved
+                .chunks_exact(channels)
+                .map(|frame| frame.iter().sum::<f32>() / channels as f32),
+        ),
     }
-    if spec.sample_rate == 0 || spec.sample_rate > MAX_SAMPLE_RATE {
-        return Err(format!("Unsupported WAV sample rate {} Hz", spec.sample_rate).into());
-    }
-
-    let samples: Vec<f32> = match (spec.sample_format, spec.bits_per_sample) {
-        (hound::SampleFormat::Float, 32) => {
-            reader.into_samples::<f32>().collect::<Result<_, _>>()?
-        }
-        (hound::SampleFormat::Int, bits @ 1..=32) => {
-            let scale = 1.0 / (1u64 << (bits - 1)) as f32;
-            reader
-                .into_samples::<i32>()
-                .map(|sample| sample.map(|sample| sample as f32 * scale))
-                .collect::<Result<_, _>>()?
-        }
-        (format, bits) => {
-            return Err(format!("Unsupported WAV encoding: {bits} bit {format:?}").into());
-        }
-    };
-    let mono = downmix(samples, usize::from(spec.channels));
-    Ok(resample(mono, spec.sample_rate, 16_000))
-}
-
-fn downmix(samples: Vec<f32>, channels: usize) -> Vec<f32> {
-    if channels == 1 {
-        return samples;
-    }
-    samples
-        .chunks_exact(channels)
-        .map(|frame| frame.iter().sum::<f32>() / channels as f32)
-        .collect()
 }
 
 fn find_ffmpeg() -> Option<PathBuf> {
@@ -334,7 +277,12 @@ impl PolyphaseFilter {
 
 fn dot(samples: &[f32], taps: &[f32]) -> f32 {
     let mut lanes = [0.0f32; 8];
-    for (chunk, tap_chunk) in samples.chunks_exact(8).zip(taps.chunks_exact(8)) {
+    for (chunk, tap_chunk) in samples
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .zip(taps.as_chunks::<8>().0)
+    {
         for lane in 0..8 {
             lanes[lane] += chunk[lane] * tap_chunk[lane];
         }
@@ -344,7 +292,7 @@ fn dot(samples: &[f32], taps: &[f32]) -> f32 {
 
 #[cfg(test)]
 mod resample_tests {
-    use super::{downmix, read_wav, resample_i16_to_f32};
+    use super::{downmix, read_audio_samples, resample_i16_to_f32};
 
     const SCALE: f32 = 1.0 / super::PCM16_SCALE;
 
@@ -381,11 +329,11 @@ mod resample_tests {
 
     #[test]
     fn downmix_averages_interleaved_frames() {
-        assert_eq!(
-            downmix(vec![0.25, 0.75, -1.0, -1.0, 7.0, 8.0], 2),
-            vec![0.5, -1.0, 7.5]
-        );
-        assert_eq!(downmix(vec![1.0, 2.0, 3.0], 1), vec![1.0, 2.0, 3.0]);
+        let mut mono = Vec::new();
+        downmix(&[0.25, 0.75, -1.0, -1.0], 2, &mut mono);
+        downmix(&[1.0, 2.0, 6.0], 3, &mut mono);
+        downmix(&[7.0, 8.0], 1, &mut mono);
+        assert_eq!(mono, [0.5, -1.0, 3.0, 7.0, 8.0]);
     }
 
     fn write_wav(
@@ -415,7 +363,7 @@ mod resample_tests {
                 writer.write_sample(-0.25f32).unwrap();
             }
         });
-        let samples = read_wav(&path).unwrap();
+        let samples = read_audio_samples(&path).unwrap();
         let _ = std::fs::remove_file(&path);
         assert_eq!(samples, vec![0.125; 100]);
     }
@@ -433,7 +381,7 @@ mod resample_tests {
                 writer.write_sample(1i32 << 22).unwrap();
             }
         });
-        let samples = read_wav(&path).unwrap();
+        let samples = read_audio_samples(&path).unwrap();
         let _ = std::fs::remove_file(&path);
         assert_eq!(samples.len(), 1_600);
         assert!((samples[800] - 0.5).abs() < 1e-3, "sample {}", samples[800]);

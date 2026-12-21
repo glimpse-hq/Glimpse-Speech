@@ -401,19 +401,6 @@ impl TranscriptionEngine for TranscribeEngine {
         Ok(())
     }
 
-    fn unload_model(&mut self) {
-        self.stream = None;
-        self.session = None;
-        self.stream_options = None;
-        self.stream_text.clear();
-        self.languages.clear();
-        self.chunk_samples = None;
-        self.family = Family::Other;
-        self.checks_dropped_speech = false;
-        self.batches_chunks = false;
-        self.boundary = Boundary::Quiet;
-    }
-
     fn transcribe_samples(
         &mut self,
         samples: Vec<f32>,

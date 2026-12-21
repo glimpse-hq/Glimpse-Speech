@@ -39,10 +39,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     println!("load: {:.2}s", started.elapsed().as_secs_f32());
 
+    let samples = glimpse_speech::audio::read_audio_samples(&wav)?;
     for _ in 0..2 {
         let started = Instant::now();
-        let result = engine.transcribe_file(
-            &wav,
+        let result = engine.transcribe_samples(
+            samples.clone(),
             Some(TranscribeInferenceParams {
                 language: language.clone(),
                 dictionary: args.iter().skip(4).cloned().collect(),

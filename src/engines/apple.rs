@@ -12,7 +12,6 @@ use crate::{TranscriptionEngine, TranscriptionResult, TranscriptionSegment};
 
 unsafe extern "C" {
     fn gs_apple_availability() -> i32;
-    fn gs_apple_locale_status(locale: *const c_char) -> i32;
     fn gs_apple_stream_start(
         locale: *const c_char,
         long_form: i32,
@@ -51,12 +50,6 @@ pub fn available() -> bool {
 pub fn supported_locales() -> Vec<String> {
     let raw = take_string(unsafe { gs_apple_supported_locales() }).unwrap_or_default();
     serde_json::from_str(&raw).unwrap_or_default()
-}
-
-/// 0 installed, 1 downloadable, 2 unsupported locale, anything else an error.
-pub fn locale_status(language: Option<&str>) -> i32 {
-    let locale = locale_cstring(language);
-    unsafe { gs_apple_locale_status(locale.as_ptr()) }
 }
 
 #[derive(Debug, Default, Clone)]
@@ -202,10 +195,6 @@ impl TranscriptionEngine for AppleEngine {
             return Err("Apple speech requires macOS 26 or later on Apple Silicon".into());
         }
         Ok(())
-    }
-
-    fn unload_model(&mut self) {
-        self.reset();
     }
 
     fn transcribe_samples(
