@@ -67,28 +67,8 @@ pub enum SpeechProvider {
 pub struct RemoteUpstream {
     engine: RemoteEngine,
     default_model: Option<String>,
-    fallback: Option<Arc<SpeechProvider>>,
-}
-
-#[cfg(feature = "remote")]
-impl RemoteUpstream {
-    pub fn new(
-        client: Client,
-        config: RemoteConfig,
-        fallback: Option<Arc<SpeechProvider>>,
-    ) -> Self {
-        let default_model = config
-            .model
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string);
-        Self {
-            engine: RemoteEngine::new(client, config),
-            default_model,
-            fallback,
-        }
-    }
+    /// Takes over when the endpoint is unavailable.
+    local: Arc<SpeechService>,
 }
 
 #[cfg(feature = "remote")]
@@ -97,11 +77,29 @@ pub fn build_remote_provider(
     config: RemoteConfig,
     local: Arc<SpeechService>,
 ) -> SpeechProvider {
-    SpeechProvider::Remote(RemoteUpstream::new(
-        client,
-        config,
-        Some(Arc::new(SpeechProvider::Local(local))),
-    ))
+    let default_model = config
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    SpeechProvider::Remote(RemoteUpstream {
+        engine: RemoteEngine::new(client, config),
+        default_model,
+        local,
+    })
+}
+
+async fn transcribe_locally(
+    service: &Arc<SpeechService>,
+    request: TranscribeRequest,
+    deadline: Option<Instant>,
+) -> Result<Transcription, TranscribeError> {
+    let service = Arc::clone(service);
+    tokio::task::spawn_blocking(move || service.transcribe_before(request, deadline))
+        .await
+        .map_err(|err| TranscribeError::Local(anyhow!("transcription task failed: {err}")))?
+        .map_err(TranscribeError::Local)
 }
 
 impl SpeechProvider {
@@ -121,17 +119,9 @@ impl SpeechProvider {
         deadline: Option<Instant>,
     ) -> Result<Transcription, TranscribeError> {
         match self {
-            Self::Local(service) => {
-                let service = Arc::clone(service);
-                tokio::task::spawn_blocking(move || service.transcribe_before(request, deadline))
-                    .await
-                    .map_err(|err| {
-                        TranscribeError::Local(anyhow!("transcription task failed: {err}"))
-                    })?
-                    .map_err(TranscribeError::Local)
-            }
+            Self::Local(service) => transcribe_locally(service, request, deadline).await,
             #[cfg(feature = "remote")]
-            Self::Remote(upstream) => Box::pin(upstream.transcribe(request, deadline)).await,
+            Self::Remote(upstream) => upstream.transcribe(request, deadline).await,
         }
     }
 
@@ -162,10 +152,10 @@ impl RemoteUpstream {
         deadline: Option<Instant>,
     ) -> Result<Transcription, TranscribeError> {
         let AudioInput::WavPath(audio_path) = &request.audio else {
-            return match &self.fallback {
-                Some(fallback) => transcribe_via_fallback(fallback, request, deadline).await,
-                None => Err(TranscribeError::Remote(crate::remote::config_error(
-                    "Remote provider requires an audio file upload",
+            return match self.local_request(request) {
+                Some(request) => transcribe_locally(&self.local, request, deadline).await,
+                None => Err(TranscribeError::Local(anyhow!(
+                    "No local transcription model is installed for fallback"
                 ))),
             };
         };
@@ -190,56 +180,37 @@ impl RemoteUpstream {
             )
             .await;
 
-        match (result, &self.fallback) {
-            (Ok(response), _) => Ok(Transcription {
-                model_id: format!("remote:{}", response.model_id),
-                language: response.language.or(request.language),
-                ..response
-            }),
-            (Err(err), Some(fallback)) if err.should_fallback() => {
-                match local_fallback_request(fallback, request) {
-                    Some(request) => {
-                        tracing::warn!(
-                            "Remote speech temporarily unavailable, falling back to local: {}",
-                            err.user_message()
-                        );
-                        Box::pin(fallback.transcribe_before(request, deadline))
-                            .await
-                            .map_err(|local| {
-                                tracing::warn!("Local fallback failed: {local:?}");
-                                TranscribeError::Remote(err)
-                            })
-                    }
-                    None => Err(TranscribeError::Remote(err)),
-                }
+        let err = match result {
+            Ok(response) => {
+                return Ok(Transcription {
+                    model_id: format!("remote:{}", response.model_id),
+                    language: response.language.or(request.language),
+                    ..response
+                });
             }
-            (Err(err), _) => Err(TranscribeError::Remote(err)),
+            Err(err) => err,
+        };
+        if !err.should_fallback() {
+            return Err(TranscribeError::Remote(err));
         }
+        let Some(request) = self.local_request(request) else {
+            return Err(TranscribeError::Remote(err));
+        };
+        tracing::warn!(
+            "Remote speech temporarily unavailable, falling back to local: {}",
+            err.user_message()
+        );
+        transcribe_locally(&self.local, request, deadline)
+            .await
+            .map_err(|local| {
+                tracing::warn!("Local fallback failed: {local:?}");
+                TranscribeError::Remote(err)
+            })
     }
-}
 
-#[cfg(feature = "remote")]
-async fn transcribe_via_fallback(
-    fallback: &SpeechProvider,
-    request: TranscribeRequest,
-    deadline: Option<Instant>,
-) -> Result<Transcription, TranscribeError> {
-    match local_fallback_request(fallback, request) {
-        Some(request) => Box::pin(fallback.transcribe_before(request, deadline)).await,
-        None => Err(TranscribeError::Local(anyhow!(
-            "No local transcription model is installed for fallback"
-        ))),
+    /// `request` for the local engine, when its model is installed.
+    fn local_request(&self, mut request: TranscribeRequest) -> Option<TranscribeRequest> {
+        request.model_id = self.local.resolve(&request.model_id).ok()?.id;
+        Some(request)
     }
-}
-
-#[cfg(feature = "remote")]
-fn local_fallback_request(
-    fallback: &SpeechProvider,
-    mut request: TranscribeRequest,
-) -> Option<TranscribeRequest> {
-    let SpeechProvider::Local(service) = fallback else {
-        return None;
-    };
-    request.model_id = service.resolve(&request.model_id).ok()?.id;
-    Some(request)
 }

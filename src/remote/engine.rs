@@ -222,18 +222,10 @@ impl RemoteEngine {
             };
             let builder = apply_auth(request.timeout(DEFAULT_TIMEOUT), profile.auth, api_key);
 
-            let response = builder.send().await.map_err(|err| {
-                transport_error(format!("Failed to reach remote speech endpoint: {err}"))
-            })?;
-            let status = response.status();
-            let retry_after = parse_retry_after(response.headers().get(RETRY_AFTER));
-            let body_text = response.text().await.map_err(|err| {
-                transport_error(format!("Failed to read remote speech response: {err}"))
-            })?;
-            if status.is_success() {
-                break body_text;
-            }
-            let err = parse_upstream_error(status, retry_after, &body_text);
+            let err = match send(builder).await? {
+                Ok(body) => break body,
+                Err(err) => err,
+            };
             if profile.sends_response_format
                 && effective_format == ResponseFormat::VerboseJson
                 && is_verbose_unsupported(&err)
@@ -341,21 +333,30 @@ async fn transcribe_base64(
         profile.auth,
         api_key,
     );
+    let body = send(builder).await??;
+    parse_transcription_body(&body, model, profile, false)
+}
+
+/// The response body, or in the inner result the error the endpoint answered
+/// with. The outer one is a failed connection.
+async fn send(
+    builder: reqwest::RequestBuilder,
+) -> Result<Result<String, RemoteError>, RemoteError> {
     let response = builder
         .send()
         .await
         .map_err(|err| transport_error(format!("Failed to reach remote speech endpoint: {err}")))?;
     let status = response.status();
     let retry_after = parse_retry_after(response.headers().get(RETRY_AFTER));
-    let body_text = response
+    let body = response
         .text()
         .await
         .map_err(|err| transport_error(format!("Failed to read remote speech response: {err}")))?;
-    if !status.is_success() {
-        return Err(parse_upstream_error(status, retry_after, &body_text));
-    }
-
-    parse_transcription_body(&body_text, model, profile, false)
+    Ok(if status.is_success() {
+        Ok(body)
+    } else {
+        Err(parse_upstream_error(status, retry_after, &body))
+    })
 }
 
 #[derive(Serialize)]
