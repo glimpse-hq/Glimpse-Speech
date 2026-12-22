@@ -1,9 +1,10 @@
 # Changelog
 
-## Unreleased
+## 4.0.0
 
 ### Changed
 
+- Updated transcribe.cpp to upstream 0.6.0. In our tests on Apple silicon, Parakeet takes about 10% less time on short clips.
 - Voice detection uses about half the CPU time.
 - Faster WAV decoding, and faster stereo downmixing for every format.
 - Less work before each transcription starts: the model is looked up once, without measuring its files.
