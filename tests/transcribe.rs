@@ -34,6 +34,7 @@ fn transcribes_english_with_and_without_companion() {
         !encoders.is_empty(),
         "a decoder-only model needs its Core ML encoder"
     );
+    let samples = glimpse_speech::audio::read_audio_samples(&wav).unwrap();
     for coreml_encoder in encoders {
         let mut engine = TranscribeEngine::new();
         engine
@@ -46,8 +47,8 @@ fn transcribes_english_with_and_without_companion() {
             )
             .expect("model loads");
         let result = engine
-            .transcribe_file(
-                &wav,
+            .transcribe_samples(
+                samples.clone(),
                 Some(TranscribeInferenceParams {
                     language: Some("en".into()),
                     ..Default::default()

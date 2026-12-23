@@ -14,9 +14,9 @@ use std::path::{Path, PathBuf};
 
 use transcribe_cpp::{
     Backend, DeviceType, Error, ExtSlot, Model, ModelOptions, OwnedStream,
-    ParakeetBufferedStreamOptions, ParakeetRunOptions, ParakeetStreamOptions, Qwen3AsrRunOptions,
-    RunExtension, RunOptions, Session, SessionOptions, StreamExtension, StreamOptions,
-    TimestampKind, Transcript, TranscriptStyle, WhisperRunOptions,
+    ParakeetBufferedStreamOptions, ParakeetRunOptions, ParakeetStreamOptions, RunExtension,
+    RunOptions, Session, SessionOptions, StreamExtension, StreamOptions, TimestampKind, Transcript,
+    TranscriptStyle, WhisperRunOptions,
 };
 
 use crate::{
@@ -281,6 +281,7 @@ impl TranscriptionEngine for TranscribeEngine {
                 backend: params.backend,
                 device: None,
                 no_mmap: cfg!(windows), // Windows can't delete a mapped model file
+                ..Default::default()
             },
         )
         .map_err(transcribe_error)?;
@@ -401,19 +402,6 @@ impl TranscriptionEngine for TranscribeEngine {
         Ok(())
     }
 
-    fn unload_model(&mut self) {
-        self.stream = None;
-        self.session = None;
-        self.stream_options = None;
-        self.stream_text.clear();
-        self.languages.clear();
-        self.chunk_samples = None;
-        self.family = Family::Other;
-        self.checks_dropped_speech = false;
-        self.batches_chunks = false;
-        self.boundary = Boundary::Quiet;
-    }
-
     fn transcribe_samples(
         &mut self,
         samples: Vec<f32>,
@@ -443,14 +431,6 @@ impl TranscriptionEngine for TranscribeEngine {
             None => session.clear_cancel_token(),
         }
         let (family, timestamps) = match self.family {
-            Family::Qwen3Asr => (
-                build_dictionary_prompt(&params.dictionary).map(|context| {
-                    RunExtension::Qwen3Asr(Qwen3AsrRunOptions {
-                        context: Some(context),
-                    })
-                }),
-                auto_timestamps(wants_timestamps),
-            ),
             Family::Whisper { words, .. } => {
                 let timestamps = if params.word_timestamps && words {
                     TimestampKind::Word
@@ -475,7 +455,9 @@ impl TranscriptionEngine for TranscribeEngine {
                 parakeet_boost(&params.dictionary),
                 auto_timestamps(wants_timestamps),
             ),
-            Family::Cohere | Family::Other => (None, auto_timestamps(wants_timestamps)),
+            Family::Cohere | Family::Qwen3Asr | Family::Other => {
+                (None, auto_timestamps(wants_timestamps))
+            }
         };
         // A shorter clip cannot contain a gap large enough to trigger recovery.
         let check_drops = self.checks_dropped_speech && samples.len() >= DROPPED_SPEECH;
@@ -490,9 +472,13 @@ impl TranscriptionEngine for TranscribeEngine {
             },
             ..Default::default()
         };
-        if let Family::Cohere = self.family {
-            options.vocabulary = boost_phrases(&params.dictionary);
-            options.transcript_style = TranscriptStyle::Clean;
+        match self.family {
+            Family::Cohere => {
+                options.vocabulary = boost_phrases(&params.dictionary);
+                options.transcript_style = TranscriptStyle::Clean;
+            }
+            Family::Qwen3Asr => options.prompt = build_dictionary_prompt(&params.dictionary),
+            _ => {}
         }
         let batch = self.batches_chunks;
         let boundary = self.boundary;

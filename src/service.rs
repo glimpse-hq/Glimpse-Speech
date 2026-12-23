@@ -186,7 +186,7 @@ impl EngineInstance {
     }
 }
 
-#[cfg(streaming_engines)]
+#[cfg(local_engines)]
 impl EngineInstance {
     fn streaming_transcribe_chunk(&mut self, chunk: &[f32]) -> Result<String> {
         match self {
@@ -321,11 +321,6 @@ impl SpeechService {
         self.model_manager.install(&spec, options).await
     }
 
-    pub fn model_status(&self, model_id: &str) -> Result<ModelStatus> {
-        let spec = self.spec(model_id)?;
-        self.model_manager.status(&spec)
-    }
-
     /// Deletes a model's directory from the cache. A catalog service only
     /// deletes catalog models, and [`only_cached_models`](Self::only_cached_models)
     /// only model directories in the cache; anything else is `Unknown model`.
@@ -390,7 +385,7 @@ impl SpeechService {
             timestamp_granularity,
         } = request;
         // Reject a bad model id before spending time decoding.
-        self.resolve(&requested_model)?;
+        let resolved = self.resolve(&requested_model)?;
         let decode_slot = self
             .decode_slot
             .lock()
@@ -400,13 +395,12 @@ impl SpeechService {
         let audio = prepare_audio(audio)?;
         let long = audio.duration_ms >= GPU_COPY_MIN_MS;
         let (mut guard, mut side) =
-            self.ensure_loaded_before(&requested_model, deadline, cancel, Some(long))?;
+            self.ensure_loaded_before(&resolved, deadline, cancel, Some(long))?;
         drop(decode_slot);
         let loaded = match side.as_mut() {
             Some(side) => side,
             None => loaded_engine(&mut guard)?,
         };
-        let resolved_id = loaded.model_id.clone();
         if long {
             self.load_gpu_copy(loaded);
         }
@@ -436,7 +430,7 @@ impl SpeechService {
         tracing::info!(
             "[SpeechService] transcribe model={} resolved={} total={:.2}s engine={:.2}s",
             requested_model,
-            resolved_id,
+            resolved.id,
             total_started.elapsed().as_secs_f32(),
             transcribe_elapsed.as_secs_f32()
         );
@@ -451,7 +445,7 @@ impl SpeechService {
             text,
             segments,
             words,
-            model_id: resolved_id,
+            model_id: resolved.id,
             language: language.or(requested_language),
             duration_ms: transcription.audio_duration_ms,
             compute: Some(compute),
@@ -519,7 +513,7 @@ impl SpeechService {
             .map(|loaded| loaded.model_id.clone())
     }
 
-    #[cfg(streaming_engines)]
+    #[cfg(local_engines)]
     pub fn streaming_transcribe_chunk(&self, model_id: &str, chunk: &[f32]) -> Result<String> {
         let mut guard = self.ensure_loaded(model_id)?;
         loaded_engine(&mut guard)?
@@ -527,7 +521,7 @@ impl SpeechService {
             .streaming_transcribe_chunk(chunk)
     }
 
-    #[cfg(streaming_engines)]
+    #[cfg(local_engines)]
     pub fn streaming_reset(&self) {
         if let Ok(mut guard) = self.loaded.lock()
             && let Some(loaded) = guard.as_mut()
@@ -538,7 +532,7 @@ impl SpeechService {
 
     /// Loads the model and sets language and vocabulary for its next
     /// streaming session. Fails when the model doesn't load.
-    #[cfg(streaming_engines)]
+    #[cfg(local_engines)]
     pub fn streaming_configure(
         &self,
         model_id: &str,
@@ -553,7 +547,7 @@ impl SpeechService {
     }
 
     /// Ends the stream and returns the final transcript.
-    #[cfg(streaming_engines)]
+    #[cfg(local_engines)]
     pub fn streaming_finalize(&self) -> String {
         let Ok(mut guard) = self.loaded.lock() else {
             return String::new();
@@ -567,42 +561,29 @@ impl SpeechService {
         })
     }
 
-    #[cfg(streaming_engines)]
-    pub fn streaming_get_transcript(&self) -> String {
-        self.loaded
-            .lock()
-            .ok()
-            .and_then(|guard| {
-                guard
-                    .as_ref()
-                    .map(|loaded| loaded.engine.streaming_get_transcript())
-            })
-            .unwrap_or_default()
-    }
-
     fn ensure_loaded(&self, model_id: &str) -> Result<MutexGuard<'_, Option<LoadedEngine>>> {
-        self.ensure_loaded_before(model_id, None, None, None)
+        self.ensure_loaded_before(&self.resolve(model_id)?, None, None, None)
             .map(|(guard, _)| guard)
     }
 
     /// Fails without loading anything when `deadline` passed or `cancel` was
-    /// cancelled while waiting for the engine. A batch, `Some(long)`, that needs the loaded engine
-    /// while it streams gets a second copy beside it instead of replacing it.
+    /// cancelled while waiting for the engine. A batch, `Some(long)`, that needs
+    /// the loaded engine while it streams gets a second copy beside it instead
+    /// of replacing it.
     fn ensure_loaded_before(
         &self,
-        model_id: &str,
+        resolved: &ResolvedModel,
         deadline: Option<Instant>,
         cancel: Option<&CancelToken>,
         batch_long: Option<bool>,
     ) -> Result<(MutexGuard<'_, Option<LoadedEngine>>, Option<LoadedEngine>)> {
         let total_started = Instant::now();
-        let resolve_started = Instant::now();
-        let resolved = self.resolve(model_id)?;
-        let resolve_elapsed = resolve_started.elapsed();
-        let lock_started = Instant::now();
-        let mut guard = self.lock_loaded()?;
-        let lock_wait = lock_started.elapsed();
-        check_deadline(deadline, model_id)?;
+        let mut guard = self
+            .loaded
+            .lock()
+            .map_err(|_| anyhow!("speech service lock poisoned"))?;
+        let lock_wait = total_started.elapsed();
+        check_deadline(deadline, &resolved.id)?;
         check_cancel(cancel)?;
         let same =
             |loaded: &LoadedEngine| loaded.model_id == resolved.id && loaded.path == resolved.path;
@@ -636,21 +617,20 @@ impl SpeechService {
             if !keep {
                 *guard = None;
             }
-            let engine = load_engine(&resolved, self.load_compiling_encoders, false)?;
+            let engine = load_engine(resolved, self.load_compiling_encoders, false)?;
             let load_elapsed = load_started.elapsed();
             let loaded = LoadedEngine {
                 model_id: resolved.id.clone(),
                 path: resolved.path.clone(),
                 warmed: false,
                 engine,
-                gpu_copy: streams_on_cpu(&resolved).then(|| resolved.clone()),
+                gpu_copy: streams_on_cpu(resolved).then(|| resolved.clone()),
                 batch_engine: None,
             };
             tracing::info!(
-                "[SpeechService] ensure_loaded model={} reloaded=true beside_stream={keep} total={:.2}s resolve={:.2}s lock_wait={:.2}s load={:.2}s",
+                "[SpeechService] ensure_loaded model={} reloaded=true beside_stream={keep} total={:.2}s lock_wait={:.2}s load={:.2}s",
                 resolved.id,
                 total_started.elapsed().as_secs_f32(),
-                resolve_elapsed.as_secs_f32(),
                 lock_wait.as_secs_f32(),
                 load_elapsed.as_secs_f32()
             );
@@ -660,10 +640,9 @@ impl SpeechService {
             *guard = Some(loaded);
         } else {
             tracing::debug!(
-                "[SpeechService] ensure_loaded model={} reloaded=false total={:.2}s resolve={:.2}s lock_wait={:.2}s",
+                "[SpeechService] ensure_loaded model={} reloaded=false total={:.2}s lock_wait={:.2}s",
                 resolved.id,
                 total_started.elapsed().as_secs_f32(),
-                resolve_elapsed.as_secs_f32(),
                 lock_wait.as_secs_f32()
             );
         }
@@ -681,12 +660,6 @@ impl SpeechService {
                 ),
             }
         }
-    }
-
-    fn lock_loaded(&self) -> Result<MutexGuard<'_, Option<LoadedEngine>>> {
-        self.loaded
-            .lock()
-            .map_err(|_| anyhow!("speech service lock poisoned"))
     }
 
     /// Holds the engine as a running transcription would.
@@ -709,8 +682,6 @@ impl Clone for SpeechService {
         }
     }
 }
-
-pub type SharedSpeechService = Arc<SpeechService>;
 
 fn unknown_model(model_id: &str) -> anyhow::Error {
     ModelError::UnknownModel(model_id.to_string()).into()

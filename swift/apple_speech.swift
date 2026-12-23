@@ -406,22 +406,6 @@ public func gs_apple_availability() -> Int32 {
     }
 }
 
-// Locale status: 0 installed, 1 downloadable, 2 unsupported, 1xx errors.
-@_cdecl("gs_apple_locale_status")
-public func gs_apple_locale_status(_ locale: UnsafePointer<CChar>?) -> Int32 {
-    guard #available(macOS 26.0, *) else { return 101 }
-    let hint = locale.map { String(cString: $0) }
-    return runBlocking {
-        let resolved = await resolveLocale(hint)
-        let supported = await DictationTranscriber.supportedLocales
-        guard supported.contains(where: { $0.identifier(.bcp47) == resolved.identifier(.bcp47) }) else {
-            return 2
-        }
-        let installed = await DictationTranscriber.installedLocales
-        return installed.contains(where: { $0.identifier(.bcp47) == resolved.identifier(.bcp47) }) ? 0 : 1
-    }
-}
-
 // long_form selects SpeechTranscriber (fine segments, no dictation extras)
 // when it supports the locale.
 // vocabulary_json is a JSON array of terms; dictation sessions only.

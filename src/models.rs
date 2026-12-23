@@ -172,9 +172,8 @@ impl ModelInstallManager {
         }
     }
 
-    /// Downloads with `client`, whose timeouts decide when a stalled
-    /// connection gives up.
-    pub fn with_client(cache_dir: impl Into<PathBuf>, client: Client) -> Self {
+    #[cfg(test)]
+    fn with_client(cache_dir: impl Into<PathBuf>, client: Client) -> Self {
         Self {
             cache_dir: cache_dir.into(),
             client,
@@ -213,11 +212,13 @@ impl ModelInstallManager {
         if spec.engine == ModelEngine::Apple {
             return resolve_apple(&spec.id, spec.variant.as_deref());
         }
-        let status = self.status(spec)?;
-        if !status.installed {
+        // Runs before every transcription, so it skips the size `status` adds up.
+        let dir = self.model_dir(&spec.id);
+        let missing = missing_files(&dir, spec);
+        if !missing.is_empty() || !dir.exists() {
             return Err(ModelError::NotInstalled {
                 id: spec.id.clone(),
-                missing: status.missing_files,
+                missing,
             }
             .into());
         }
@@ -241,21 +242,17 @@ impl ModelInstallManager {
         if engine == ModelEngine::Apple {
             return resolve_apple(reference, None);
         }
-        let path = match engine {
-            ModelEngine::Whisper => [PathBuf::from(reference), self.cache_dir.join(reference)]
-                .into_iter()
-                .find(|candidate| candidate.is_file())
-                .or_else(|| single_file_in_dir(&self.cache_dir.join(reference)))
-                .ok_or_else(|| ModelError::UnknownModel(reference.to_string()))?,
-            ModelEngine::Transcribe => [PathBuf::from(reference), self.cache_dir.join(reference)]
-                .into_iter()
-                .find(|candidate| candidate.is_file())
-                .or_else(|| gguf_in_dir(&self.cache_dir.join(reference)))
-                .ok_or_else(|| ModelError::NotGguf {
+        let direct = PathBuf::from(reference);
+        let path = if direct.is_file() {
+            direct
+        } else {
+            model_file(self.cache_dir.join(reference), engine).ok_or_else(|| match engine {
+                ModelEngine::Transcribe => ModelError::NotGguf {
                     engine,
                     reference: reference.to_string(),
-                })?,
-            ModelEngine::Apple => unreachable!("handled above"),
+                },
+                _ => ModelError::UnknownModel(reference.to_string()),
+            })?
         };
         Ok(ResolvedModel {
             id: reference.to_string(),
@@ -286,14 +283,7 @@ impl ModelInstallManager {
                 Err(unknown().into())
             };
         }
-        let candidate = self.cache_dir.join(name);
-        let path = if candidate.is_file() {
-            candidate
-        } else if engine == ModelEngine::Transcribe {
-            gguf_in_dir(&candidate).ok_or_else(unknown)?
-        } else {
-            single_file_in_dir(&candidate).ok_or_else(unknown)?
-        };
+        let path = model_file(self.cache_dir.join(name), engine).ok_or_else(unknown)?;
         Ok(ResolvedModel {
             id: name.to_string(),
             path,
@@ -757,14 +747,15 @@ fn artifact_path(dir: &Path, storage: &ModelStorage) -> PathBuf {
     }
 }
 
-/// The single `.gguf` in a directory, when exactly one exists.
-fn gguf_in_dir(dir: &Path) -> Option<PathBuf> {
-    only_file_in_dir(dir, |name| name.to_ascii_lowercase().ends_with(".gguf"))
-}
-
-fn single_file_in_dir(dir: &Path) -> Option<PathBuf> {
-    only_file_in_dir(dir, |name| {
-        !name.starts_with('.') && !name.ends_with(".part") && !name.ends_with(".zip")
+/// `path` itself when it is a file, or the only model file in the directory
+/// it names: the only `.gguf` for transcribe.cpp models.
+fn model_file(path: PathBuf, engine: ModelEngine) -> Option<PathBuf> {
+    if path.is_file() {
+        return Some(path);
+    }
+    only_file_in_dir(&path, |name| match engine {
+        ModelEngine::Transcribe => name.to_ascii_lowercase().ends_with(".gguf"),
+        _ => !name.starts_with('.') && !name.ends_with(".part") && !name.ends_with(".zip"),
     })
 }
 

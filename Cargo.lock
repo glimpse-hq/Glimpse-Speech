@@ -640,7 +640,7 @@ dependencies = [
 
 [[package]]
 name = "glimpse-speech"
-version = "3.2.1"
+version = "4.0.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -2096,22 +2096,28 @@ dependencies = [
 
 [[package]]
 name = "transcribe-cpp"
-version = "0.4.2"
-source = "git+https://github.com/glimpse-hq/transcribe.cpp.git?rev=0d9d4f4011481bf4a84988efbb4d8067474771e6#0d9d4f4011481bf4a84988efbb4d8067474771e6"
+version = "0.6.0"
+source = "git+https://github.com/glimpse-hq/transcribe.cpp.git?rev=cbc2d5eec06db44fc5f8e5a610525cd976d3733f#cbc2d5eec06db44fc5f8e5a610525cd976d3733f"
 dependencies = [
  "log",
  "thiserror",
  "transcribe-cpp-sys",
+ "transcribe-cpp-types",
 ]
 
 [[package]]
 name = "transcribe-cpp-sys"
-version = "0.4.2"
-source = "git+https://github.com/glimpse-hq/transcribe.cpp.git?rev=0d9d4f4011481bf4a84988efbb4d8067474771e6#0d9d4f4011481bf4a84988efbb4d8067474771e6"
+version = "0.6.0"
+source = "git+https://github.com/glimpse-hq/transcribe.cpp.git?rev=cbc2d5eec06db44fc5f8e5a610525cd976d3733f#cbc2d5eec06db44fc5f8e5a610525cd976d3733f"
 dependencies = [
  "cmake",
  "serde_json",
 ]
+
+[[package]]
+name = "transcribe-cpp-types"
+version = "0.6.0"
+source = "git+https://github.com/glimpse-hq/transcribe.cpp.git?rev=cbc2d5eec06db44fc5f8e5a610525cd976d3733f#cbc2d5eec06db44fc5f8e5a610525cd976d3733f"
 
 [[package]]
 name = "try-lock"

@@ -4,7 +4,6 @@ use glimpse_speech::service::{AudioInput, SpeechService, TranscribeRequest};
 
 fn main() {
     println!("available: {}", apple::available());
-    println!("locale status (default): {}", apple::locale_status(None));
 
     let Some(wav_path) = std::env::args().nth(1) else {
         println!("usage: apple_speech <wav-path> [language]");

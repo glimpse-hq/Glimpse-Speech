@@ -137,22 +137,10 @@ pub trait TranscriptionEngine {
         params: Self::ModelParams,
     ) -> Result<(), Box<dyn std::error::Error>>;
 
-    fn unload_model(&mut self);
-
     /// Transcribe already-decoded samples (16 kHz, mono, f32 in [-1, 1]).
     fn transcribe_samples(
         &mut self,
         samples: Vec<f32>,
         params: Option<Self::InferenceParams>,
     ) -> Result<TranscriptionResult, Box<dyn std::error::Error>>;
-
-    /// Transcribe a WAV file.
-    fn transcribe_file(
-        &mut self,
-        wav_path: &Path,
-        params: Option<Self::InferenceParams>,
-    ) -> Result<TranscriptionResult, Box<dyn std::error::Error>> {
-        let samples = audio::read_wav_samples(wav_path)?;
-        self.transcribe_samples(samples, params)
-    }
 }

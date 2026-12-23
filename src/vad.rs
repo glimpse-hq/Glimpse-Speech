@@ -12,6 +12,9 @@ const N_FFT: usize = 256;
 const HOP: usize = 128;
 const BINS: usize = N_FFT / 2 + 1;
 const HIDDEN: usize = 128;
+const GATES: usize = 4 * HIDDEN; // LSTM gates i, f, g, o
+const FRAMES: usize = (2 * CONTEXT + WINDOW - N_FFT) / HOP + 1; // STFT frames per window
+const LANES: usize = 32;
 const SPEECH_THRESHOLD: f32 = 0.5;
 const FRAME_S: f32 = WINDOW as f32 / 16_000.0; // 32 ms
 const BRIDGE_FRAMES: usize = 4; // merge speech across silence gaps up to ~128 ms
@@ -19,10 +22,56 @@ const PAD_S: f32 = 0.25; // widen each region so words adjacent to speech surviv
 const MAX_THREADS: usize = 8;
 const MIN_FRAMES_PER_THREAD: usize = 32;
 const BLOCK_FRAMES: usize = if cfg!(test) { 64 } else { 4_096 }; // 131 s of encoder gates, 8 MB
+// A gate usually has its answer after a few seconds of audio.
+const GATE_BLOCK_FRAMES: usize = MAX_THREADS * MIN_FRAMES_PER_THREAD; // 8 s
+
+// A matrix stored in blocks of `LANES` outputs, one row per input, so a product
+// vectorizes across outputs with its sums in registers.
+struct Matrix {
+    rows: Vec<[f32; LANES]>, // [outputs / LANES][inputs]
+    inputs: usize,
+}
+
+impl Matrix {
+    fn new(outputs: usize, inputs: usize, at: impl Fn(usize, usize) -> f32) -> Self {
+        let rows = (0..outputs / LANES * inputs)
+            .map(|row| {
+                let (block, input) = (row / inputs, row % inputs);
+                std::array::from_fn(|lane| at(block * LANES + lane, input))
+            })
+            .collect();
+        Self { rows, inputs }
+    }
+
+    // Adds the product with `x` to `out`. `x` starts at input `first`; the
+    // inputs around it count as zero.
+    fn add_product(&self, first: usize, x: &[f32], out: &mut [f32]) {
+        let (blocks, _) = out.as_chunks_mut::<LANES>();
+        for (rows, out) in self.rows.chunks_exact(self.inputs).zip(blocks) {
+            let mut sums = *out;
+            for (row, &x) in rows[first..].iter().zip(x) {
+                for (sum, weight) in sums.iter_mut().zip(row) {
+                    *sum = multiply_add(*weight, x, *sum);
+                }
+            }
+            *out = sums;
+        }
+    }
+}
+
+// Fused only where that is one instruction; elsewhere `mul_add` calls libm.
+#[inline(always)]
+fn multiply_add(a: f32, b: f32, c: f32) -> f32 {
+    if cfg!(any(target_arch = "aarch64", target_feature = "fma")) {
+        a.mul_add(b, c)
+    } else {
+        a * b + c
+    }
+}
 
 // Conv1d with kernel 3, padding 1 and ReLU over time-major input [t][inputs].
 struct Conv {
-    weight: Vec<f32>, // [outputs][3][inputs]
+    weight: Matrix, // kernel step k, input i is column k * inputs + i
     bias: Vec<f32>,
     inputs: usize,
     stride: usize,
@@ -30,17 +79,10 @@ struct Conv {
 
 impl Conv {
     fn new(weight: &[f32], bias: Vec<f32>, inputs: usize, stride: usize) -> Self {
-        let outputs = bias.len();
-        let mut transposed = vec![0.0; weight.len()];
-        for o in 0..outputs {
-            for i in 0..inputs {
-                for k in 0..3 {
-                    transposed[(o * 3 + k) * inputs + i] = weight[(o * inputs + i) * 3 + k];
-                }
-            }
-        }
         Self {
-            weight: transposed,
+            weight: Matrix::new(bias.len(), 3 * inputs, |o, column| {
+                weight[(o * inputs + column % inputs) * 3 + column / inputs]
+            }),
             bias,
             inputs,
             stride,
@@ -48,30 +90,22 @@ impl Conv {
     }
 
     fn run(&self, input: &[f32], output: &mut Vec<f32>) {
-        match self.inputs {
-            BINS => self.run_width::<BINS>(input, output),
-            128 => self.run_width::<128>(input, output),
-            64 => self.run_width::<64>(input, output),
-            _ => unreachable!(),
-        }
-    }
-
-    fn run_width<const N: usize>(&self, input: &[f32], output: &mut Vec<f32>) {
-        let steps = input.len() / N;
+        let n = self.inputs;
+        let steps = input.len() / n;
         output.clear();
-        for step in 0..(steps - 1) / self.stride + 1 {
-            let center = step * self.stride;
+        for center in (0..steps).step_by(self.stride) {
             let first = usize::from(center == 0);
             let end = (steps - center + 1).min(3);
-            for (o, bias) in self.bias.iter().enumerate() {
-                let mut acc = *bias;
-                for k in first..end {
-                    let t = center + k - 1;
-                    let row = (o * 3 + k) * N;
-                    acc += dot(&self.weight[row..row + N], &input[t * N..(t + 1) * N]);
-                }
-                output.push(acc.max(0.0));
-            }
+            let row = output.len();
+            output.extend_from_slice(&self.bias);
+            self.weight.add_product(
+                first * n,
+                &input[(center + first - 1) * n..(center + end - 1) * n],
+                &mut output[row..],
+            );
+        }
+        for value in output {
+            *value = value.max(0.0);
         }
     }
 }
@@ -102,41 +136,53 @@ impl Stft {
         }
     }
 
-    // Appends |X_k| for k in 0..BINS.
-    fn magnitudes(&self, frame: &[f32], out: &mut Vec<f32>) {
-        let mut re = [0.0f32; N_FFT];
-        let mut im = [0.0f32; N_FFT];
+    // |X_k| for k in 0..BINS of each frame of `x`, time-major. The frames go
+    // through the FFT together, one per SIMD lane.
+    fn magnitudes(&self, x: &[f32; CONTEXT + WINDOW + CONTEXT], out: &mut Vec<f32>) {
+        let mut re = [[0.0f32; FRAMES]; N_FFT];
+        let mut im = [[0.0f32; FRAMES]; N_FFT];
         for (i, &j) in self.bit_reversed.iter().enumerate() {
-            re[j] = frame[i] * self.window[i];
+            re[j] = std::array::from_fn(|frame| x[frame * HOP + i] * self.window[i]);
         }
         let mut half = 1;
         while half < N_FFT {
             let stride = N_FFT / (2 * half);
-            for start in (0..N_FFT).step_by(2 * half) {
+            for (re, im) in re
+                .chunks_exact_mut(2 * half)
+                .zip(im.chunks_exact_mut(2 * half))
+            {
+                let (re_a, re_b) = re.split_at_mut(half);
+                let (im_a, im_b) = im.split_at_mut(half);
                 for k in 0..half {
                     let (wr, wi) = self.twiddles[k * stride];
-                    let (a, b) = (start + k, start + k + half);
-                    let tr = re[b] * wr - im[b] * wi;
-                    let ti = re[b] * wi + im[b] * wr;
-                    re[b] = re[a] - tr;
-                    im[b] = im[a] - ti;
-                    re[a] += tr;
-                    im[a] += ti;
+                    for frame in 0..FRAMES {
+                        let tr = re_b[k][frame] * wr - im_b[k][frame] * wi;
+                        let ti = re_b[k][frame] * wi + im_b[k][frame] * wr;
+                        re_b[k][frame] = re_a[k][frame] - tr;
+                        im_b[k][frame] = im_a[k][frame] - ti;
+                        re_a[k][frame] += tr;
+                        im_a[k][frame] += ti;
+                    }
                 }
             }
             half *= 2;
         }
-        out.extend((0..BINS).map(|k| (re[k] * re[k] + im[k] * im[k]).sqrt()));
+        out.clear();
+        for frame in 0..FRAMES {
+            out.extend(
+                (re[..BINS].iter().zip(&im))
+                    .map(|(re, im)| (re[frame] * re[frame] + im[frame] * im[frame]).sqrt()),
+            );
+        }
     }
 }
 
 struct Silero {
     stft: Stft,
     encoder: [Conv; 4],
-    w_ih: Vec<f32>, // [4 * HIDDEN][HIDDEN], LSTM gates i, f, g, o
-    w_hh: Vec<f32>,
-    b_ih: Vec<f32>,
-    b_hh: Vec<f32>,
+    w_ih: Matrix, // LSTM gates i, f, g, o
+    w_hh: Matrix,
+    b_gates: Vec<f32>,
     w_out: Vec<f32>,
     b_out: f32,
 }
@@ -150,8 +196,10 @@ impl Silero {
                 .find(|(tensor, _)| *tensor == name.as_bytes())?
                 .1;
             (raw.len() == len * 4).then(|| {
-                raw.chunks_exact(4)
-                    .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                raw.as_chunks()
+                    .0
+                    .iter()
+                    .map(|&bytes| f32::from_le_bytes(bytes))
                     .collect()
             })
         };
@@ -161,6 +209,12 @@ impl Silero {
             let bias = tensor(&format!("{prefix}.bias"), outputs)?;
             Some(Conv::new(&weight, bias, inputs, stride))
         };
+        let gates = |name: &str| {
+            let weight = tensor(name, GATES * HIDDEN)?;
+            Some(Matrix::new(GATES, HIDDEN, |o, i| weight[o * HIDDEN + i]))
+        };
+        let b_ih = tensor("model.decoder.rnn.bias_ih", GATES)?;
+        let b_hh = tensor("model.decoder.rnn.bias_hh", GATES)?;
         Some(Self {
             stft: Stft::new(&tensor(
                 "model.stft.forward_basis_buffer",
@@ -172,10 +226,9 @@ impl Silero {
                 conv(2, 64, 64, 2)?,
                 conv(3, 64, HIDDEN, 1)?,
             ],
-            w_ih: tensor("model.decoder.rnn.weight_ih", 4 * HIDDEN * HIDDEN)?,
-            w_hh: tensor("model.decoder.rnn.weight_hh", 4 * HIDDEN * HIDDEN)?,
-            b_ih: tensor("model.decoder.rnn.bias_ih", 4 * HIDDEN)?,
-            b_hh: tensor("model.decoder.rnn.bias_hh", 4 * HIDDEN)?,
+            w_ih: gates("model.decoder.rnn.weight_ih")?,
+            w_hh: gates("model.decoder.rnn.weight_hh")?,
+            b_gates: b_ih.iter().zip(&b_hh).map(|(a, b)| a + b).collect(),
             w_out: tensor("model.decoder.decoder.2.weight", HIDDEN)?,
             b_out: tensor("model.decoder.decoder.2.bias", 1)?[0],
         })
@@ -186,14 +239,22 @@ impl Silero {
     // once it returns true the probabilities end there.
     fn frame_probs(&self, samples: &[f32], stop: &dyn Fn() -> bool) -> Vec<f32> {
         let mut probs = Vec::with_capacity(samples.len() / WINDOW);
-        self.scan(samples, stop, |p| {
+        self.scan(samples, BLOCK_FRAMES, stop, |p| {
             probs.push(p);
             false
         });
         probs
     }
 
-    fn scan(&self, samples: &[f32], stop: &dyn Fn() -> bool, mut done: impl FnMut(f32) -> bool) {
+    // Calls `done` with each frame's probability until it returns true, encoding
+    // `block_frames` ahead.
+    fn scan(
+        &self,
+        samples: &[f32],
+        block_frames: usize,
+        stop: &dyn Fn() -> bool,
+        mut done: impl FnMut(f32) -> bool,
+    ) {
         let frames = samples.len() / WINDOW;
         if frames == 0 {
             return;
@@ -201,22 +262,22 @@ impl Silero {
         let cores = std::thread::available_parallelism()
             .map_or(1, |n| n.get())
             .min(MAX_THREADS);
-        let mut inputs = vec![0.0f32; frames.min(BLOCK_FRAMES) * 4 * HIDDEN];
+        let mut inputs = vec![0.0f32; frames.min(block_frames) * GATES];
         let (mut h, mut c) = ([0.0f32; HIDDEN], [0.0f32; HIDDEN]);
         let silence = OnceLock::new();
-        for block in (0..frames).step_by(BLOCK_FRAMES) {
+        for block in (0..frames).step_by(block_frames) {
             if stop() {
                 break;
             }
-            let count = BLOCK_FRAMES.min(frames - block);
-            let inputs = &mut inputs[..count * 4 * HIDDEN];
+            let count = block_frames.min(frames - block);
+            let inputs = &mut inputs[..count * GATES];
             let threads = cores.min(count.div_ceil(MIN_FRAMES_PER_THREAD));
             let per_thread = count.div_ceil(threads);
             std::thread::scope(|scope| {
                 let encode = |t: usize, out: &mut [f32]| {
                     let mut x = [0.0f32; CONTEXT + WINDOW + CONTEXT];
                     let (mut a, mut b) = (Vec::new(), Vec::new());
-                    for (k, gates) in out.chunks_exact_mut(4 * HIDDEN).enumerate() {
+                    for (k, gates) in out.as_chunks_mut::<GATES>().0.iter_mut().enumerate() {
                         let start = (block + t * per_thread + k) * WINDOW;
                         if start >= CONTEXT {
                             x[..CONTEXT].copy_from_slice(&samples[start - CONTEXT..start]);
@@ -225,7 +286,7 @@ impl Silero {
                             .copy_from_slice(&samples[start..start + WINDOW]);
                         if x[..CONTEXT + WINDOW].iter().all(|&v| v == 0.0) {
                             let cached = silence.get_or_init(|| {
-                                let mut zeros = [0.0; 4 * HIDDEN];
+                                let mut zeros = [0.0; GATES];
                                 self.input_gates(&mut x, &mut a, &mut b, &mut zeros);
                                 zeros
                             });
@@ -235,14 +296,14 @@ impl Silero {
                         }
                     }
                 };
-                let mut chunks = inputs.chunks_mut(per_thread * 4 * HIDDEN).enumerate();
+                let mut chunks = inputs.chunks_mut(per_thread * GATES).enumerate();
                 let (_, first) = chunks.next().unwrap();
                 for (t, out) in chunks {
                     scope.spawn(move || encode(t, out));
                 }
                 encode(0, first);
             });
-            for gates in inputs.chunks_exact(4 * HIDDEN) {
+            for gates in inputs.as_chunks_mut::<GATES>().0 {
                 if done(self.recur(&mut h, &mut c, gates)) {
                     return;
                 }
@@ -254,9 +315,9 @@ impl Silero {
         let State { h, c, x, a, b } = state;
         x.copy_within(WINDOW..WINDOW + CONTEXT, 0);
         x[CONTEXT..CONTEXT + WINDOW].copy_from_slice(chunk);
-        let mut gates = [0.0f32; 4 * HIDDEN];
+        let mut gates = [0.0f32; GATES];
         self.input_gates(x, a, b, &mut gates);
-        self.recur(h, c, &gates)
+        self.recur(h, c, &mut gates)
     }
 
     // `x` holds the previous frame's last 64 samples, then the frame; a 64-sample
@@ -272,32 +333,26 @@ impl Silero {
         for i in 0..CONTEXT {
             x[end + i] = x[end - 2 - i];
         }
-        a.clear();
-        for frame in x.windows(N_FFT).step_by(HOP) {
-            self.stft.magnitudes(frame, a);
-        }
+        self.stft.magnitudes(x, a);
         for conv in &self.encoder {
             conv.run(a, b);
             std::mem::swap(a, b);
         }
-        for (r, gate) in gates.iter_mut().enumerate() {
-            let row = r * HIDDEN..(r + 1) * HIDDEN;
-            *gate = self.b_ih[r] + self.b_hh[r] + dot(&self.w_ih[row], &a[..HIDDEN]);
-        }
+        gates.copy_from_slice(&self.b_gates);
+        self.w_ih.add_product(0, a, gates);
     }
 
-    fn recur(&self, h: &mut [f32; HIDDEN], c: &mut [f32; HIDDEN], inputs: &[f32]) -> f32 {
-        let mut gates = [0.0f32; 4 * HIDDEN];
-        for (r, gate) in gates.iter_mut().enumerate() {
-            *gate = inputs[r] + dot(&self.w_hh[r * HIDDEN..(r + 1) * HIDDEN], &h[..]);
+    // Overwrites `gates`, the input half of the LSTM gates.
+    fn recur(&self, h: &mut [f32; HIDDEN], c: &mut [f32; HIDDEN], gates: &mut [f32]) -> f32 {
+        self.w_hh.add_product(0, h, gates);
+        let (input, rest) = gates.split_at(HIDDEN);
+        let (forget, rest) = rest.split_at(HIDDEN);
+        let (cell, output) = rest.split_at(HIDDEN);
+        for j in 0..HIDDEN {
+            c[j] = sigmoid(forget[j]) * c[j] + sigmoid(input[j]) * tanh(cell[j]);
         }
         for j in 0..HIDDEN {
-            let input = sigmoid(gates[j]);
-            let forget = sigmoid(gates[HIDDEN + j]);
-            let cell = gates[2 * HIDDEN + j].tanh();
-            let output = sigmoid(gates[3 * HIDDEN + j]);
-            c[j] = forget * c[j] + input * cell;
-            h[j] = output * c[j].tanh();
+            h[j] = sigmoid(output[j]) * tanh(c[j]);
         }
         let logit = self
             .w_out
@@ -328,27 +383,34 @@ impl State {
     }
 }
 
+#[inline(always)]
 fn sigmoid(x: f32) -> f32 {
-    1.0 / (1.0 + (-x).exp())
+    1.0 / (1.0 + exp(-x))
 }
 
-// Eight independent accumulators so the compiler vectorizes the loop.
 #[inline(always)]
-fn dot(a: &[f32], b: &[f32]) -> f32 {
-    let mut acc = [0.0f32; 8];
-    let (lanes_a, lanes_b) = (a.chunks_exact(8), b.chunks_exact(8));
-    let tail: f32 = lanes_a
-        .remainder()
-        .iter()
-        .zip(lanes_b.remainder())
-        .map(|(x, y)| x * y)
-        .sum();
-    for (x, y) in lanes_a.zip(lanes_b) {
-        for i in 0..8 {
-            acc[i] += x[i] * y[i];
-        }
-    }
-    acc.iter().sum::<f32>() + tail
+fn tanh(x: f32) -> f32 {
+    2.0 * sigmoid(2.0 * x) - 1.0
+}
+
+// Cephes expf without branches or libm calls, so loops over it vectorize.
+// Within 2 ulp for inputs in [-87, 87], which others clamp to.
+#[inline(always)]
+fn exp(x: f32) -> f32 {
+    const ROUND: f32 = 12_582_912.0; // 1.5 * 2^23: adding it rounds to an integer
+    let x = x.clamp(-87.0, 87.0);
+    let shifted = x * std::f32::consts::LOG2_E + ROUND;
+    let n = shifted - ROUND;
+    let r = x - n * 0.693_359_4 + n * 2.121_944_4e-4;
+    let p = 1.987_569_1e-4;
+    let p = p * r + 1.398_199_9e-3;
+    let p = p * r + 8.333_452e-3;
+    let p = p * r + 4.166_579_6e-2;
+    let p = p * r + 1.666_666_5e-1;
+    let p = p * r + 0.5;
+    let y = p * r * r + r + 1.0;
+    let exponent = shifted.to_bits().wrapping_sub(ROUND.to_bits()) << 23;
+    f32::from_bits(y.to_bits().wrapping_add(exponent))
 }
 
 // Name and raw little-endian data of each tensor in an ONNX file's top-level
@@ -541,7 +603,7 @@ pub(crate) fn below_speech_threshold(mut audio: Vec<f32>, threshold: f32) -> Opt
     let mut speech = 0;
     let mut share = 0.0;
     // The denominator includes unprocessed frames, so this share can only increase.
-    vad.scan(&audio, &|| false, |p| {
+    vad.scan(&audio, GATE_BLOCK_FRAMES, &|| false, |p| {
         if p >= SPEECH_THRESHOLD {
             speech += 1;
             share = speech as f32 * 100.0 / frames as f32;
@@ -610,7 +672,7 @@ impl SpeechStream {
     pub fn push(&mut self, samples: &[f32]) {
         self.pending.extend_from_slice(samples);
         let whole = self.pending.len() / WINDOW * WINDOW;
-        for chunk in self.pending[..whole].chunks_exact(WINDOW) {
+        for chunk in self.pending.as_chunks::<WINDOW>().0 {
             self.probs.push(self.vad.step(&mut self.state, chunk));
         }
         self.pending.drain(..whole);
@@ -742,7 +804,9 @@ mod tests {
         let vad = Silero::load().expect("silero weights");
         let mut state = State::new();
         let stepped: Vec<f32> = audio
-            .chunks_exact(WINDOW)
+            .as_chunks::<WINDOW>()
+            .0
+            .iter()
             .map(|chunk| vad.step(&mut state, chunk))
             .collect();
         assert_eq!(vad.frame_probs(&audio, &|| false), stepped);

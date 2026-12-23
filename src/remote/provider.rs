@@ -116,77 +116,19 @@ pub enum DurationSource {
     UsagePromptAudioSeconds,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Compatibility {
-    DirectOpenAi,
-    SelfHosted,
-}
-
-impl Compatibility {
-    const fn base_profile(self) -> EndpointProfile {
-        match self {
-            Self::DirectOpenAi => EndpointProfile {
-                timestamp_mode: TimestampMode::OpenAiVerboseJson,
-                dictionary_mode: DictionaryMode::Prompt,
-                sends_response_format: true,
-                sends_temperature: true,
-                duration_source: DurationSource::TopLevel,
-                supports_word_timestamps: true,
-                keep_timestamps_on_format_fallback: false,
-                uploads_flac: true,
-                audio_request: AudioRequest::Multipart,
-                models_query: "",
-                diarization: Diarization::None,
-                transcriptions_path: OPENAI_TRANSCRIPTIONS_PATH,
-                sends_itn_format: false,
-                auth: AuthScheme::Bearer,
-                model_field: "model",
-                language_field: "language",
-                fixed_params: &[],
-            },
-            Self::SelfHosted => EndpointProfile {
-                timestamp_mode: TimestampMode::OpenAiVerboseJson,
-                dictionary_mode: DictionaryMode::Prompt,
-                sends_response_format: true,
-                sends_temperature: true,
-                duration_source: DurationSource::TopLevel,
-                supports_word_timestamps: false,
-                keep_timestamps_on_format_fallback: true,
-                uploads_flac: false,
-                audio_request: AudioRequest::Multipart,
-                models_query: "",
-                diarization: Diarization::None,
-                transcriptions_path: OPENAI_TRANSCRIPTIONS_PATH,
-                sends_itn_format: false,
-                auth: AuthScheme::Bearer,
-                model_field: "model",
-                language_field: "language",
-                fixed_params: &[],
-            },
-        }
-    }
-}
-
-const OPENAI_TRANSCRIPTIONS_PATH: &str = "/audio/transcriptions";
-
-struct HostProfile {
-    host_suffixes: &'static [&'static str],
-    profile: EndpointProfile,
-}
-
-const MISTRAL: EndpointProfile = EndpointProfile {
-    timestamp_mode: TimestampMode::NativeGranularities,
-    dictionary_mode: DictionaryMode::ContextBias,
-    sends_response_format: false,
-    sends_temperature: false,
-    duration_source: DurationSource::UsagePromptAudioSeconds,
-    supports_word_timestamps: false,
-    keep_timestamps_on_format_fallback: true,
+const OPENAI_COMPATIBLE: EndpointProfile = EndpointProfile {
+    timestamp_mode: TimestampMode::OpenAiVerboseJson,
+    dictionary_mode: DictionaryMode::Prompt,
+    sends_response_format: true,
+    sends_temperature: true,
+    duration_source: DurationSource::TopLevel,
+    supports_word_timestamps: true,
+    keep_timestamps_on_format_fallback: false,
     uploads_flac: true,
     audio_request: AudioRequest::Multipart,
     models_query: "",
-    diarization: Diarization::SegmentSpeakers,
-    transcriptions_path: OPENAI_TRANSCRIPTIONS_PATH,
+    diarization: Diarization::None,
+    transcriptions_path: "/audio/transcriptions",
     sends_itn_format: false,
     auth: AuthScheme::Bearer,
     model_field: "model",
@@ -194,24 +136,37 @@ const MISTRAL: EndpointProfile = EndpointProfile {
     fixed_params: &[],
 };
 
-const OPENROUTER: EndpointProfile = EndpointProfile {
-    timestamp_mode: TimestampMode::None,
-    dictionary_mode: DictionaryMode::Prompt,
+const SELF_HOSTED: EndpointProfile = EndpointProfile {
+    supports_word_timestamps: false,
+    keep_timestamps_on_format_fallback: true,
+    uploads_flac: false,
+    ..OPENAI_COMPATIBLE
+};
+
+// Providers with their own API: no response_format or temperature fields.
+const NATIVE: EndpointProfile = EndpointProfile {
     sends_response_format: false,
     sends_temperature: false,
-    duration_source: DurationSource::TopLevel,
+    ..OPENAI_COMPATIBLE
+};
+
+const MISTRAL: EndpointProfile = EndpointProfile {
+    timestamp_mode: TimestampMode::NativeGranularities,
+    dictionary_mode: DictionaryMode::ContextBias,
+    duration_source: DurationSource::UsagePromptAudioSeconds,
     supports_word_timestamps: false,
-    keep_timestamps_on_format_fallback: false,
+    keep_timestamps_on_format_fallback: true,
+    diarization: Diarization::SegmentSpeakers,
+    ..NATIVE
+};
+
+const OPENROUTER: EndpointProfile = EndpointProfile {
+    timestamp_mode: TimestampMode::None,
+    supports_word_timestamps: false,
     uploads_flac: false,
     audio_request: AudioRequest::Base64Json,
     models_query: "?output_modalities=transcription",
-    diarization: Diarization::None,
-    transcriptions_path: OPENAI_TRANSCRIPTIONS_PATH,
-    sends_itn_format: false,
-    auth: AuthScheme::Bearer,
-    model_field: "model",
-    language_field: "language",
-    fixed_params: &[],
+    ..NATIVE
 };
 
 // Words always come back, so there is nothing to request.
@@ -225,32 +180,21 @@ const XAI: EndpointProfile = EndpointProfile {
         max_total_chars: usize::MAX,
         rejected_chars: &[],
     }),
-    sends_response_format: false,
-    sends_temperature: false,
-    duration_source: DurationSource::TopLevel,
-    supports_word_timestamps: true,
-    keep_timestamps_on_format_fallback: false,
-    uploads_flac: true,
-    audio_request: AudioRequest::Multipart,
-    models_query: "",
     diarization: Diarization::WordSpeakers,
     transcriptions_path: "/stt",
     sends_itn_format: true,
-    auth: AuthScheme::Bearer,
-    model_field: "model",
-    language_field: "language",
-    fixed_params: &[],
+    ..NATIVE
 };
 
 const OPENAI: EndpointProfile = EndpointProfile {
     diarization: Diarization::DiarizedJson,
-    ..Compatibility::DirectOpenAi.base_profile()
+    ..OPENAI_COMPATIBLE
 };
 
 // Diarization needs verbose_json with word timestamps, and speakers land on words.
 const FIREWORKS: EndpointProfile = EndpointProfile {
     diarization: Diarization::WordSpeakers,
-    ..Compatibility::DirectOpenAi.base_profile()
+    ..OPENAI_COMPATIBLE
 };
 
 // Spacing and audio events arrive as entries next to the words.
@@ -264,22 +208,14 @@ const ELEVENLABS: EndpointProfile = EndpointProfile {
         max_total_chars: usize::MAX,
         rejected_chars: &['<', '>', '{', '}', '[', ']', '\\'],
     }),
-    sends_response_format: false,
-    sends_temperature: false,
-    duration_source: DurationSource::TopLevel,
-    supports_word_timestamps: true,
-    keep_timestamps_on_format_fallback: false,
-    uploads_flac: true,
-    audio_request: AudioRequest::Multipart,
-    models_query: "",
     diarization: Diarization::WordSpeakers,
     transcriptions_path: "/speech-to-text",
-    sends_itn_format: false,
     auth: AuthScheme::XiApiKey,
     model_field: "model_id",
     language_field: "language_code",
     // Otherwise tags like "(laughter)" land in the text.
     fixed_params: &[("tag_audio_events", "false")],
+    ..NATIVE
 };
 
 // Words always come back; utterances add timed segments with speakers.
@@ -294,52 +230,22 @@ const DEEPGRAM: EndpointProfile = EndpointProfile {
         max_total_chars: 500,
         rejected_chars: &[],
     }),
-    sends_response_format: false,
-    sends_temperature: false,
-    duration_source: DurationSource::TopLevel,
-    supports_word_timestamps: true,
-    keep_timestamps_on_format_fallback: false,
-    uploads_flac: true,
     audio_request: AudioRequest::RawBody,
-    models_query: "",
     diarization: Diarization::SegmentSpeakers,
     transcriptions_path: "/listen",
-    sends_itn_format: false,
     auth: AuthScheme::Token,
-    model_field: "model",
-    language_field: "language",
     fixed_params: &[("smart_format", "true"), ("punctuate", "true")],
+    ..NATIVE
 };
 
-const HOST_PROFILES: &[HostProfile] = &[
-    HostProfile {
-        host_suffixes: &["mistral.ai"],
-        profile: MISTRAL,
-    },
-    HostProfile {
-        host_suffixes: &["openrouter.ai"],
-        profile: OPENROUTER,
-    },
-    HostProfile {
-        host_suffixes: &["x.ai"],
-        profile: XAI,
-    },
-    HostProfile {
-        host_suffixes: &["openai.com"],
-        profile: OPENAI,
-    },
-    HostProfile {
-        host_suffixes: &["fireworks.ai"],
-        profile: FIREWORKS,
-    },
-    HostProfile {
-        host_suffixes: &["elevenlabs.io"],
-        profile: ELEVENLABS,
-    },
-    HostProfile {
-        host_suffixes: &["deepgram.com"],
-        profile: DEEPGRAM,
-    },
+const HOST_PROFILES: &[(&str, EndpointProfile)] = &[
+    ("mistral.ai", MISTRAL),
+    ("openrouter.ai", OPENROUTER),
+    ("x.ai", XAI),
+    ("openai.com", OPENAI),
+    ("fireworks.ai", FIREWORKS),
+    ("elevenlabs.io", ELEVENLABS),
+    ("deepgram.com", DEEPGRAM),
 ];
 
 pub fn resolve_profile(endpoint: &str) -> EndpointProfile {
@@ -350,21 +256,18 @@ pub fn resolve_profile(endpoint: &str) -> EndpointProfile {
         .ok()
         .and_then(|url| url.host_str().map(str::to_ascii_lowercase));
 
-    if let Some(entry) = host.as_deref().and_then(|host| {
-        HOST_PROFILES.iter().find(|entry| {
-            entry
-                .host_suffixes
-                .iter()
-                .any(|suffix| host_matches(host, suffix))
-        })
+    if let Some((_, profile)) = host.as_deref().and_then(|host| {
+        HOST_PROFILES
+            .iter()
+            .find(|(suffix, _)| host_matches(host, suffix))
     }) {
-        return entry.profile;
+        return *profile;
     }
 
     if host.as_deref().is_some_and(is_self_hosted_host) {
-        Compatibility::SelfHosted.base_profile()
+        SELF_HOSTED
     } else {
-        Compatibility::DirectOpenAi.base_profile()
+        OPENAI_COMPATIBLE
     }
 }
 
@@ -390,19 +293,6 @@ fn host_matches(host: &str, suffix: &str) -> bool {
             .is_some_and(|prefix| prefix.ends_with('.'))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ModelCapabilities {
-    pub supports_timestamps: bool,
-    pub supports_word_timestamps: bool,
-}
-
-fn effective_capabilities(profile: &EndpointProfile) -> ModelCapabilities {
-    ModelCapabilities {
-        supports_timestamps: profile.timestamp_mode != TimestampMode::None,
-        supports_word_timestamps: profile.supports_word_timestamps,
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RequestPlan {
     pub response_format: ResponseFormat,
@@ -424,8 +314,7 @@ pub fn plan_request(
         // diarized_json rejects timestamp_granularities; its segments carry times.
         (true, Diarization::DiarizedJson) => (false, None),
     };
-    let caps = effective_capabilities(profile);
-    if !wants_timestamps || !caps.supports_timestamps {
+    if !wants_timestamps || profile.timestamp_mode == TimestampMode::None {
         return RequestPlan {
             response_format: ResponseFormat::Json,
             timestamp_granularities: Vec::new(),
@@ -433,7 +322,7 @@ pub fn plan_request(
     }
 
     let timestamp_granularities = match granularity {
-        Some(TimestampGranularity::Word) if caps.supports_word_timestamps => {
+        Some(TimestampGranularity::Word) if profile.supports_word_timestamps => {
             vec!["segment", "word"]
         }
         Some(TimestampGranularity::Word | TimestampGranularity::Segment) | None => {
@@ -458,7 +347,7 @@ pub fn plan_request(
 pub struct TranscriptionFormParams<'a> {
     pub model: &'a str,
     pub response_format: ResponseFormat,
-    pub timestamp_granularities: &'a [&'a str],
+    pub timestamp_granularities: &'a [&'static str],
     pub language: Option<&'a str>,
     pub dictionary: &'a [String],
     pub prompt: Option<&'a str>,
@@ -474,8 +363,6 @@ pub fn build_transcription_form(
     let mut form = Form::new().text(profile.model_field, params.model.to_string());
 
     let diarized_json = params.diarize && profile.diarization == Diarization::DiarizedJson;
-    let wants_timestamps =
-        !params.timestamp_granularities.is_empty() && profile.timestamp_mode != TimestampMode::None;
     let use_verbose_json = profile.sends_response_format
         && params.response_format == ResponseFormat::VerboseJson
         && profile.timestamp_mode == TimestampMode::OpenAiVerboseJson;
@@ -502,18 +389,25 @@ pub fn build_transcription_form(
 
     match profile.timestamp_mode {
         TimestampMode::OpenAiVerboseJson
-            if wants_timestamps
-                && (use_verbose_json || profile.keep_timestamps_on_format_fallback) =>
+            if use_verbose_json || profile.keep_timestamps_on_format_fallback =>
         {
-            form = append_timestamps(form, profile.timestamp_mode, params.timestamp_granularities);
+            for granularity in params.timestamp_granularities {
+                form = form.text("timestamp_granularities[]", *granularity);
+            }
         }
-        TimestampMode::NativeGranularities if wants_timestamps => {
-            form = append_timestamps(form, profile.timestamp_mode, params.timestamp_granularities);
+        TimestampMode::NativeGranularities => {
+            for granularity in params.timestamp_granularities {
+                form = form.text("timestamp_granularities", *granularity);
+            }
         }
         TimestampMode::WordTimings => {
             form = form.text(
                 "timestamps_granularity",
-                if wants_timestamps { "word" } else { "none" },
+                if params.timestamp_granularities.is_empty() {
+                    "none"
+                } else {
+                    "word"
+                },
             );
         }
         _ => {}
@@ -578,25 +472,6 @@ pub fn append_transcription_query(
             query.append_pair(rules.field, &term);
         }
     }
-}
-
-fn append_timestamps(mut form: Form, mode: TimestampMode, granularities: &[&str]) -> Form {
-    for granularity in granularities {
-        let value = granularity.trim();
-        if value.is_empty() {
-            continue;
-        }
-        form = match mode {
-            TimestampMode::OpenAiVerboseJson => {
-                form.text("timestamp_granularities[]", value.to_string())
-            }
-            TimestampMode::NativeGranularities => {
-                form.text("timestamp_granularities", value.to_string())
-            }
-            TimestampMode::WordTimings | TimestampMode::None => form,
-        };
-    }
-    form
 }
 
 fn apply_dictionary_and_prompt(

@@ -1,6 +1,6 @@
 [package]
 name = "glimpse-speech"
-version = "3.2.1"
+version = "4.0.0"
 edition = "2024"
 resolver = "3"
 rust-version = "1.100"
@@ -8,16 +8,14 @@ autoexamples = false
 description = "A transcription API powered by transcribe.cpp"
 license = "MIT"
 repository = "https://github.com/glimpse-hq/Glimpse-Speech"
-homepage = "https://github.com/glimpse-hq/Glimpse-Speech"
 documentation = "https://docs.rs/glimpse-speech"
 
 [features]
 default = []
 whisper = ["transcribe"]
 transcribe = ["dep:transcribe-cpp"]
-all = ["whisper", "transcribe"]
 api = ["dep:axum", "dep:tower-http"]
-remote = ["reqwest/multipart", "dep:flacenc", "dep:base64", "dep:httpdate"]
+remote = ["reqwest/multipart", "dep:flacenc", "dep:hound", "dep:base64", "dep:httpdate"]
 apple-speech = []
 cli = ["api", "dep:clap", "dep:directories"]
 
@@ -28,7 +26,7 @@ base64 = { version = "0.23", optional = true }
 clap = { version = "4.6", features = ["derive", "env"], optional = true }
 directories = { version = "6", optional = true }
 flacenc = { version = "0.5", default-features = false, features = ["par"], optional = true }
-hound = "3.5.1"
+hound = { version = "3.5.1", optional = true }
 httpdate = { version = "1", optional = true }
 reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "rustls"] }
 serde = { version = "1", features = ["derive"] }
@@ -48,6 +46,7 @@ codegen-units = 1
 strip = "symbols"
 
 [dev-dependencies]
+hound = "3.5.1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 http-body = "1"
 tower = { version = "0.5", features = ["util"] }
@@ -56,16 +55,16 @@ tower = { version = "0.5", features = ["util"] }
 libc = "0.2"
 
 [target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
-transcribe-cpp = { git = "https://github.com/glimpse-hq/transcribe.cpp.git", rev = "0d9d4f4011481bf4a84988efbb4d8067474771e6", default-features = false, features = ["metal", "coreml"], optional = true }
+transcribe-cpp = { git = "https://github.com/glimpse-hq/transcribe.cpp.git", rev = "cbc2d5eec06db44fc5f8e5a610525cd976d3733f", default-features = false, features = ["metal", "coreml"], optional = true }
 
 [target.'cfg(all(target_os = "macos", target_arch = "x86_64"))'.dependencies]
-transcribe-cpp = { git = "https://github.com/glimpse-hq/transcribe.cpp.git", rev = "0d9d4f4011481bf4a84988efbb4d8067474771e6", default-features = false, features = ["metal"], optional = true }
+transcribe-cpp = { git = "https://github.com/glimpse-hq/transcribe.cpp.git", rev = "cbc2d5eec06db44fc5f8e5a610525cd976d3733f", default-features = false, features = ["metal"], optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-transcribe-cpp = { git = "https://github.com/glimpse-hq/transcribe.cpp.git", rev = "0d9d4f4011481bf4a84988efbb4d8067474771e6", default-features = false, features = ["vulkan"], optional = true }
+transcribe-cpp = { git = "https://github.com/glimpse-hq/transcribe.cpp.git", rev = "cbc2d5eec06db44fc5f8e5a610525cd976d3733f", default-features = false, features = ["vulkan"], optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-transcribe-cpp = { git = "https://github.com/glimpse-hq/transcribe.cpp.git", rev = "0d9d4f4011481bf4a84988efbb4d8067474771e6", default-features = false, features = ["vulkan"], optional = true }
+transcribe-cpp = { git = "https://github.com/glimpse-hq/transcribe.cpp.git", rev = "cbc2d5eec06db44fc5f8e5a610525cd976d3733f", default-features = false, features = ["vulkan"], optional = true }
 
 [[example]]
 name = "apple_speech"
