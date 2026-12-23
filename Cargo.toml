@@ -55,16 +55,16 @@ tower = { version = "0.5", features = ["util"] }
 libc = "0.2"
 
 [target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
-transcribe-cpp = { git = "https://github.com/glimpse-hq/transcribe.cpp.git", rev = "ad0e1bdcf4f1051dc777fbe5d5626fbd6eb4337b", default-features = false, features = ["metal", "coreml"], optional = true }
+transcribe-cpp = { git = "https://github.com/glimpse-hq/transcribe.cpp.git", rev = "cbc2d5eec06db44fc5f8e5a610525cd976d3733f", default-features = false, features = ["metal", "coreml"], optional = true }
 
 [target.'cfg(all(target_os = "macos", target_arch = "x86_64"))'.dependencies]
-transcribe-cpp = { git = "https://github.com/glimpse-hq/transcribe.cpp.git", rev = "ad0e1bdcf4f1051dc777fbe5d5626fbd6eb4337b", default-features = false, features = ["metal"], optional = true }
+transcribe-cpp = { git = "https://github.com/glimpse-hq/transcribe.cpp.git", rev = "cbc2d5eec06db44fc5f8e5a610525cd976d3733f", default-features = false, features = ["metal"], optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-transcribe-cpp = { git = "https://github.com/glimpse-hq/transcribe.cpp.git", rev = "ad0e1bdcf4f1051dc777fbe5d5626fbd6eb4337b", default-features = false, features = ["vulkan"], optional = true }
+transcribe-cpp = { git = "https://github.com/glimpse-hq/transcribe.cpp.git", rev = "cbc2d5eec06db44fc5f8e5a610525cd976d3733f", default-features = false, features = ["vulkan"], optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-transcribe-cpp = { git = "https://github.com/glimpse-hq/transcribe.cpp.git", rev = "ad0e1bdcf4f1051dc777fbe5d5626fbd6eb4337b", default-features = false, features = ["vulkan"], optional = true }
+transcribe-cpp = { git = "https://github.com/glimpse-hq/transcribe.cpp.git", rev = "cbc2d5eec06db44fc5f8e5a610525cd976d3733f", default-features = false, features = ["vulkan"], optional = true }
 
 [[example]]
 name = "apple_speech"
